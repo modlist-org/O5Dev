@@ -37,7 +37,7 @@ namespace O5Dev.Editor
             PlayerSettings.SplashScreen.showUnityLogo = false;
             PlayerSettings.SplashScreen.logos = Array.Empty<PlayerSettings.SplashScreenLogo>();
             if (backend == ScriptingImplementation.IL2CPP)
-                PlayerSettings.SetIl2CppCompilerConfiguration(target, Il2CppCompilerConfiguration.Debug);
+                PlayerSettings.SetIl2CppCompilerConfiguration(target, Il2CppCompilerConfiguration.Release);
             PlayerSettings.SetGraphicsAPIs(BuildTarget.StandaloneLinux64, new[] { GraphicsDeviceType.OpenGLCore });
             PlayerSettings.defaultScreenWidth = 1280;
             PlayerSettings.defaultScreenHeight = 720;
@@ -48,9 +48,7 @@ namespace O5Dev.Editor
             string output = GetOutputPath(backendName);
             Directory.CreateDirectory(Path.GetDirectoryName(output));
 
-            BuildOptions buildOptions = backend == ScriptingImplementation.IL2CPP
-                ? BuildOptions.Development
-                : BuildOptions.None;
+            BuildOptions buildOptions = BuildOptions.None;
 
             var options = new BuildPlayerOptions
             {

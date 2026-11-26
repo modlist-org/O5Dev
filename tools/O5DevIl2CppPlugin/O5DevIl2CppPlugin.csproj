@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net6.0</TargetFramework>
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>O5DevIl2CppPlugin</AssemblyName>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <MelonNet6 Condition="'$(MelonNet6)' == ''">$(MSBuildProjectDirectory)/../../Builds/IL2CPP/MelonLoader/net6</MelonNet6>
+  </PropertyGroup>
+
+  <ItemDefinitionGroup>
+    <Reference>
+      <Private>false</Private>
+    </Reference>
+  </ItemDefinitionGroup>
+
+  <ItemGroup>
+    <Reference Include="MelonLoader"><HintPath>$(MelonNet6)/MelonLoader.dll</HintPath></Reference>
+    <Reference Include="0Harmony"><HintPath>$(MelonNet6)/0Harmony.dll</HintPath></Reference>
+    <Reference Include="Il2CppInterop.Runtime"><HintPath>$(MelonNet6)/Il2CppInterop.Runtime.dll</HintPath></Reference>
+  </ItemGroup>
+</Project>

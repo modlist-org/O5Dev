@@ -9,9 +9,14 @@ Builds/
 .vs/
 .vscode/
 *.csproj
+!tools/**/*.csproj
 *.sln
 *.user
 tools/__pycache__/
+tools/O5DevIl2CppPlugin/bin/
+tools/O5DevIl2CppPlugin/obj/
+tools/O5DevVerifyMod/bin/
+tools/O5DevVerifyMod/obj/
 crashlytics/
 Assets/Resources/PerformanceTestRunSettings.json
 Assets/Resources/PerformanceTestRunSettings.json.meta
