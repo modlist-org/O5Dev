@@ -322,6 +322,34 @@ def build_mod(backend: str, debug: bool) -> None:
     print(f"Deployed Overlayer -> {game_dir(backend) / 'Mods' / 'Overlayer.dll'}")
 
 
+def pack_refs() -> None:
+    script = OVERLAYER / "tool" / "pack_refs.sh"
+    require_file(script, "Overlayer must be a sibling directory")
+    require_file(game_dir("mono") / GAME_DATA / "Managed" / "UnityEngine.CoreModule.dll",
+                 "Run ./o5dev game mono first")
+    require_file(game_dir("mono") / "MelonLoader" / "net35" / "MelonLoader.dll",
+                 "Run ./o5dev loader mono first")
+    require_file(interop_dir() / "Il2Cppmscorlib.dll",
+                 "Run ./o5dev run il2cpp --headless --quit-after 180 once to generate interop assemblies")
+    require_file(game_dir("il2cpp") / "MelonLoader" / "net6" / "MelonLoader.dll",
+                 "Run ./o5dev loader il2cpp first")
+    env = os.environ.copy()
+    env["O5DEV_DIR"] = str(ROOT)
+    run_command(["bash", str(script)], cwd=OVERLAYER, env=env)
+
+
+def pack_dist(backend: str, out_dir: str | None) -> None:
+    script = OVERLAYER / "tool" / "make_zips.sh"
+    require_file(script, "Overlayer must be a sibling directory")
+    for target in selected_backends(backend):
+        build_mod(target, debug=False)
+    flag = f"--{backend}"
+    cmd = ["bash", str(script), flag]
+    if out_dir:
+        cmd.append(str(Path(out_dir).resolve()))
+    run_command(cmd, cwd=OVERLAYER)
+
+
 def run_game(backend: str, no_loader: bool, headless: bool, quit_after: float | None,
              extra: list[str]) -> int:
     executable = game_exe(backend)
@@ -512,6 +540,11 @@ def make_parser() -> argparse.ArgumentParser:
     setup.add_argument("--version", default=DEFAULT_MELONLOADER)
     commands.add_parser("doctor", help="Check development environment")
     commands.add_parser("test", help="Run Overlayer unit tests")
+    commands.add_parser("refs", help="Refresh Overlayer CI reference assemblies (Mono + IL2CPP) from O5Dev")
+
+    dist = commands.add_parser("dist", help="Build Release Overlayer (Mono + IL2CPP) and package local release zips")
+    dist.add_argument("backend", choices=("mono", "il2cpp", "all"), nargs="?", default="all")
+    dist.add_argument("--out", help="Output directory for zips (default: Overlayer/dist)")
 
     verify = commands.add_parser("verify", help="Run in-engine Mono/IL2CPP integration verification suite")
     verify.add_argument("backend", choices=("mono", "il2cpp", "all"), nargs="?", default="all")
@@ -553,6 +586,10 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "test":
             require_file(OVERLAYER / "test.sh", "Overlayer must be a sibling directory")
             run_command([str(OVERLAYER / "test.sh")], cwd=OVERLAYER)
+        elif args.command == "refs":
+            pack_refs()
+        elif args.command == "dist":
+            pack_dist(args.backend, args.out)
         elif args.command == "verify":
             all_problems: list[str] = []
             for backend in selected_backends(args.backend):

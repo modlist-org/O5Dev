@@ -103,6 +103,15 @@ class O5DevTests(unittest.TestCase):
         self.assertTrue(any("missing" in p for p in problems))
         self.assertTrue(any("[ERROR]" in p for p in problems))
 
+    def test_refs_and_dist_cli_parsing(self):
+        parser = o5dev.make_parser()
+        refs_args = parser.parse_args(["refs"])
+        self.assertEqual(refs_args.command, "refs")
+        dist_args = parser.parse_args(["dist", "all", "--out", "/tmp/zips"])
+        self.assertEqual(dist_args.command, "dist")
+        self.assertEqual(dist_args.backend, "all")
+        self.assertEqual(dist_args.out, "/tmp/zips")
+
     def test_safe_extract_tar_rejects_parent_traversal(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

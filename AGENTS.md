@@ -7,6 +7,8 @@
 - Install MelonLoader (+ Mono `UserLibs` / IL2CPP `O5DevIl2CppPlugin` / local `.NET 6.0.36`): `./o5dev loader all`
 - Install local `.NET 6` runtime only: `./o5dev runtime`
 - Build/deploy Overlayer: `./o5dev mod mono` or `./o5dev mod il2cpp`
+- Refresh Overlayer CI reference assemblies (Mono + IL2CPP): `./o5dev refs`
+- Package local Overlayer release zips (Mono + IL2CPP, no publish): `./o5dev dist`
 - Run host: `./o5dev run mono` / `./o5dev run il2cpp`
 - Run full in-engine verification suite (Mono + IL2CPP): `./o5dev verify [mono|il2cpp|all]` (`--gui`/`--headless`)
 - Verify CLI helpers: `python3 -m unittest discover -s tools -p 'test_*.py'`
