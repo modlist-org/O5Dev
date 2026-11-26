@@ -794,6 +794,7 @@ public sealed class VerifyRunner : MelonMod
                 }
             }
             Check(s, sel.Count == 1, "Failed to find _tempText in HudEditor.elements");
+            object? tempTextEl = sel.Count == 1 ? sel[0] : null;
             FieldInfo? allPropsField = HudEditorType?.GetField("allPropsShown", BindingFlags.Static | BindingFlags.NonPublic);
             allPropsField?.SetValue(null, true);
             InvokeStatic(HudEditorType, "RefreshPanel");
@@ -801,6 +802,47 @@ public sealed class VerifyRunner : MelonMod
             Canvas.ForceUpdateCanvases();
             allPropsField?.SetValue(null, false);
             InvokeStatic(HudEditorType, "RefreshPanel");
+
+            // Exercise the floating inline mini code editor (80% opacity, draggable title, gutter, Enter-to-save)
+            if (tempTextEl != null)
+            {
+                InvokeStatic(HudEditorType, "BeginInlineEdit", tempTextEl);
+                Canvas.ForceUpdateCanvases();
+                FieldInfo? inlineHostField = HudEditorType?.GetField("inlineHost", BindingFlags.Static | BindingFlags.NonPublic);
+                FieldInfo? inlineFieldInfo = HudEditorType?.GetField("inlineField", BindingFlags.Static | BindingFlags.NonPublic);
+                var inlineHost = inlineHostField?.GetValue(null) as RectTransform;
+                var inlineField = inlineFieldInfo?.GetValue(null) as O5InputField;
+                Check(s, inlineHost != null, "HudEditor.BeginInlineEdit did not create inlineHost");
+                Check(s, inlineField != null, "HudEditor.BeginInlineEdit did not create inlineField");
+                if (inlineHost != null && inlineField != null)
+                {
+                    var cg = inlineHost.GetComponent<CanvasGroup>();
+                    Check(s, cg != null && Mathf.Abs(cg.alpha - 0.8f) < 0.01f, $"InlineText CanvasGroup alpha expected 0.8, got {cg?.alpha}");
+                    Check(s, inlineHost.Find("Title") != null, "InlineText missing draggable Title bar");
+                    Check(s, inlineHost.Find("Title/Dot") != null, "InlineText missing top-left tether Dot");
+                    FieldInfo? tetherLineField = HudEditorType?.GetField("inlineTetherLine", BindingFlags.Static | BindingFlags.NonPublic);
+                    Check(s, tetherLineField?.GetValue(null) != null, "InlineText missing inlineTetherLine");
+                    Check(s, inlineField.InputField.transform.Find("LineNumberGutter") != null, "InlineText missing LineNumberGutter");
+
+                    // Trigger syntax highlighting, verify Enter inserts newline (not intercepted), and Esc saves & closes
+                    var codeType = OverlayerAsm.GetType("Overlayer.UI.Objects.Impl.UICodeInputField");
+                    var fromMethod = codeType?.GetMethod("From", BindingFlags.Static | BindingFlags.Public);
+                    object? codeInput = fromMethod?.Invoke(null, new object[] { inlineField.InputField });
+                    Check(s, codeInput != null, "InlineText missing UICodeInputField");
+                    inlineField.InputField.text = "FPS {Fps:0}\nLine2";
+                    Canvas.ForceUpdateCanvases();
+                    var handleKeyField = codeType?.GetField("HandleKey", BindingFlags.Instance | BindingFlags.Public);
+                    if (handleKeyField?.GetValue(codeInput) is Func<KeyCode, bool> handleKey)
+                    {
+                        Check(s, !handleKey(KeyCode.Return), "InlineText HandleKey(Return) should allow normal newline");
+                        Check(s, handleKey(KeyCode.Escape), "InlineText HandleKey(Escape) did not save & close");
+                    }
+                    else
+                    {
+                        Check(s, false, "InlineText UICodeInputField.HandleKey was null");
+                    }
+                }
+            }
         }
         // Also exercise HudEditor's CreateOnCanvas(NewKind.Text, _tempCanvas)
         var newKindType = OverlayerAsm.GetType("Overlayer.HudEdit.NewKind");
@@ -819,6 +861,8 @@ public sealed class VerifyRunner : MelonMod
     {
         const string s = "HudEditorVerifyAndClose";
         Check(s, GetStaticBool(HudEditorType, "IsOpen"), "HudEditor closed unexpectedly");
+        FieldInfo? closedInlineHost = HudEditorType?.GetField("inlineHost", BindingFlags.Static | BindingFlags.NonPublic);
+        Check(s, closedInlineHost?.GetValue(null) == null, "InlineText did not close after Enter");
         InvokeStatic(HudEditorType, "Tick");
 
         FieldInfo? placementField = HudEditorType?.GetField("placementButton", BindingFlags.Static | BindingFlags.NonPublic);
