@@ -85,6 +85,24 @@ class O5DevTests(unittest.TestCase):
             (root / "shared" / "Microsoft.NETCore.App" / "6.0.36").mkdir(parents=True)
             self.assertTrue(o5dev.has_dotnet6(root))
 
+    def test_il2cpp_plugin_project_exists(self):
+        plugin_proj = o5dev.ROOT / "tools" / "O5DevIl2CppPlugin" / "O5DevIl2CppPlugin.csproj"
+        self.assertTrue(plugin_proj.is_file())
+
+    def test_verify_mod_project_exists(self):
+        verify_proj = o5dev.ROOT / "tools" / "O5DevVerifyMod" / "O5DevVerifyMod.csproj"
+        self.assertTrue(verify_proj.is_file())
+
+    def test_analyze_verify_log_passes_clean_log(self):
+        log = "[00:00:01] O5DEV_VERIFY_PASS backend=IL2CPP\n"
+        self.assertEqual(o5dev.analyze_verify_log(log, 0, "il2cpp"), [])
+
+    def test_analyze_verify_log_catches_errors_and_missing_pass(self):
+        log = "[00:00:01] [ERROR] [Overlayer] Tick failed: NullReferenceException\n"
+        problems = o5dev.analyze_verify_log(log, 0, "il2cpp")
+        self.assertTrue(any("missing" in p for p in problems))
+        self.assertTrue(any("[ERROR]" in p for p in problems))
+
     def test_safe_extract_tar_rejects_parent_traversal(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

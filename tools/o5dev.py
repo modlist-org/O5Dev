@@ -211,6 +211,8 @@ def install_loader(backends: tuple[str, ...], version: str) -> None:
             safe_extract(archive, game_dir(backend))
             if backend == "mono":
                 stage_mono_userlibs(game_dir(backend))
+            else:
+                stage_il2cpp_plugin(game_dir(backend))
             print(f"Installed MelonLoader {release['tag_name']} -> {game_dir(backend)}")
     if "il2cpp" in backends and not has_dotnet6():
         install_dotnet6()
@@ -276,6 +278,25 @@ def stage_mono_userlibs(game: Path) -> None:
         (user_libs / "System.ValueTuple.dll").unlink(missing_ok=True)
 
 
+def stage_il2cpp_plugin(game: Path) -> None:
+    plugin_proj = ROOT / "tools" / "O5DevIl2CppPlugin" / "O5DevIl2CppPlugin.csproj"
+    if not plugin_proj.is_file():
+        return
+    melon_net6 = game / "MelonLoader" / "net6"
+    require_file(melon_net6 / "MelonLoader.dll", "Run ./o5dev loader il2cpp first")
+    run_command([
+        "dotnet", "build", str(plugin_proj),
+        "-c", "Release",
+        f"-p:MelonNet6={melon_net6}",
+        "--nologo", "-v", "q",
+    ])
+    built = plugin_proj.parent / "bin" / "Release" / "net6.0" / "O5DevIl2CppPlugin.dll"
+    require_file(built, f"Expected built plugin at {built}")
+    plugins_dir = game / "Plugins"
+    plugins_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(built, plugins_dir / "O5DevIl2CppPlugin.dll")
+
+
 def build_mod(backend: str, debug: bool) -> None:
     project = OVERLAYER / "Overlayer" / "Overlayer.csproj"
     require_file(project, "Keep O5Dev, Overlayer and O5Kit as sibling directories")
@@ -339,6 +360,103 @@ def run_game(backend: str, no_loader: bool, headless: bool, quit_after: float | 
     return subprocess.run(args, cwd=game, env=env).returncode
 
 
+VERIFY_ERROR_PATTERNS = (
+    "[ERROR]",
+    "NullReferenceException",
+    "InvalidCastException",
+    "BadImageFormatException",
+    "MethodAccessException",
+    "SIGSEGV",
+    "SIGABRT",
+)
+
+
+def analyze_verify_log(log_text: str, returncode: int, backend: str) -> list[str]:
+    problems: list[str] = []
+    if returncode != 0:
+        problems.append(f"{backend}: process exited with code {returncode}")
+    expected_pass = f"O5DEV_VERIFY_PASS backend={backend_name(backend)}"
+    if expected_pass not in log_text:
+        problems.append(f"{backend}: missing '{expected_pass}' marker")
+    if "O5DEV_VERIFY_FAIL" in log_text:
+        problems.append(f"{backend}: reported O5DEV_VERIFY_FAIL")
+    for line in log_text.splitlines():
+        if any(pat in line for pat in VERIFY_ERROR_PATTERNS):
+            problems.append(f"{backend} log: {line.strip()}")
+    return problems
+
+
+def build_verify_mod(backend: str) -> Path:
+    proj = ROOT / "tools" / "O5DevVerifyMod" / "O5DevVerifyMod.csproj"
+    require_file(proj, "Missing tools/O5DevVerifyMod/O5DevVerifyMod.csproj")
+    config = "Release_IL2CPP" if backend == "il2cpp" else "Release_Mono"
+    tfm = "net6.0" if backend == "il2cpp" else "netstandard2.1"
+    run_command([
+        "dotnet", "build", str(proj),
+        "-c", config,
+        f"-p:MonoGame={game_dir('mono')}",
+        f"-p:Il2CppGame={game_dir('il2cpp')}",
+        "--nologo", "-v", "q",
+    ], cwd=ROOT)
+    built = proj.parent / "bin" / config / tfm / "O5DevVerifyMod.dll"
+    require_file(built, f"Expected verify mod at {built}")
+    return built
+
+
+def verify_backend(backend: str, gui: bool | None = None, timeout_sec: int = 90) -> list[str]:
+    executable = game_exe(backend)
+    require_file(executable, f"Run ./o5dev game {backend} first")
+    game = game_dir(backend)
+    require_file(game / "MelonLoader.Bootstrap.so", f"Run ./o5dev loader {backend} first")
+    require_file(game / "Mods" / "Overlayer.dll", f"Run ./o5dev mod {backend} first")
+
+    built_mod = build_verify_mod(backend)
+    staged_mod = game / "Mods" / "O5DevVerifyMod.dll"
+    shutil.copy2(built_mod, staged_mod)
+
+    env = os.environ.copy()
+    env["O5DEV_VERIFY"] = "1"
+    dotnet_root: str | None = None
+    if env.get("O5DEV_DOTNET_ROOT"):
+        dotnet_root = env["O5DEV_DOTNET_ROOT"]
+    elif (ROOT / ".dotnet" / "dotnet").is_file():
+        dotnet_root = str(ROOT / ".dotnet")
+    if dotnet_root:
+        env["DOTNET_ROOT"] = dotnet_root
+        env["DOTNET_MULTILEVEL_LOOKUP"] = "0"
+    env["LD_LIBRARY_PATH"] = os.pathsep.join(filter(None, [str(game), env.get("LD_LIBRARY_PATH", "")]))
+    env["LD_PRELOAD"] = ":".join(filter(None, ["MelonLoader.Bootstrap.so", env.get("LD_PRELOAD", "")]))
+    if backend == "il2cpp":
+        env.setdefault("DOTNET_ReadyToRun", "0")
+        if not has_dotnet6(Path(dotnet_root) if dotnet_root else None):
+            env.setdefault("DOTNET_ROLL_FORWARD", "LatestMajor")
+
+    use_gui = gui if gui is not None else bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+    args = [str(executable), "--melonloader.disablestartscreen"]
+    if not use_gui:
+        args.extend(["-batchmode", "-nographics"])
+    args.append(f"--o5dev-quit-after={timeout_sec - 5}")
+
+    log_path = game / "MelonLoader" / "Latest.log"
+    try:
+        print(f"=== VERIFY {backend_name(backend)} ===", flush=True)
+        print("+", shlex.join(args), flush=True)
+        try:
+            proc = subprocess.run(args, cwd=game, env=env, timeout=timeout_sec)
+            rc = proc.returncode
+        except subprocess.TimeoutExpired:
+            return [f"{backend}: timed out after {timeout_sec}s"]
+    finally:
+        if staged_mod.exists():
+            staged_mod.unlink()
+
+    log_text = log_path.read_text(encoding="utf-8", errors="replace") if log_path.is_file() else ""
+    for line in log_text.splitlines():
+        if "O5DEV_VERIFY_" in line or "[VERIFY]" in line:
+            print(line)
+    return analyze_verify_log(log_text, rc, backend)
+
+
 def doctor() -> None:
     print(f"Project: {ROOT}")
     print(f"Unity: {unity_version()} ({'CLI OK' if shutil.which('unity') else 'CLI missing'})")
@@ -353,6 +471,8 @@ def doctor() -> None:
         deployed = game / "Mods" / "Overlayer.dll"
         print(f"{backend_name(backend)} Overlayer: {'OK' if deployed.is_file() else 'not deployed'}")
     print(f"IL2CPP interop: {'OK' if (interop_dir() / 'Il2Cppmscorlib.dll').is_file() else 'run IL2CPP once to generate'}")
+    il2_plugin = game_dir("il2cpp") / "Plugins" / "O5DevIl2CppPlugin.dll"
+    print(f"IL2CPP hook plugin: {'OK' if il2_plugin.is_file() else 'missing (run ./o5dev loader il2cpp)'}")
 
     env_root = os.environ.get("O5DEV_DOTNET_ROOT")
     if env_root and has_dotnet6(Path(env_root)):
@@ -392,6 +512,12 @@ def make_parser() -> argparse.ArgumentParser:
     setup.add_argument("--version", default=DEFAULT_MELONLOADER)
     commands.add_parser("doctor", help="Check development environment")
     commands.add_parser("test", help="Run Overlayer unit tests")
+
+    verify = commands.add_parser("verify", help="Run in-engine Mono/IL2CPP integration verification suite")
+    verify.add_argument("backend", choices=("mono", "il2cpp", "all"), nargs="?", default="all")
+    verify_mode = verify.add_mutually_exclusive_group()
+    verify_mode.add_argument("--gui", dest="gui", action="store_true", default=None, help="Run with visible window (default when DISPLAY/WAYLAND_DISPLAY is set)")
+    verify_mode.add_argument("--headless", dest="gui", action="store_false", help="Force -batchmode -nographics")
     return parser
 
 
@@ -427,6 +553,17 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "test":
             require_file(OVERLAYER / "test.sh", "Overlayer must be a sibling directory")
             run_command([str(OVERLAYER / "test.sh")], cwd=OVERLAYER)
+        elif args.command == "verify":
+            all_problems: list[str] = []
+            for backend in selected_backends(args.backend):
+                all_problems.extend(verify_backend(backend, gui=args.gui))
+            if all_problems:
+                print("\n=== VERIFY FAILURES ===", file=sys.stderr)
+                for p in all_problems[:50]:
+                    print(" -", p, file=sys.stderr)
+                return 1
+            print("\nALL IN-ENGINE VERIFY SUITES PASSED.")
+            return 0
         return 0
     except O5DevError as error:
         print(f"error: {error}", file=sys.stderr)

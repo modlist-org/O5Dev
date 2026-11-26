@@ -1,0 +1,1004 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Reflection;
+using HarmonyLib;
+using MelonLoader;
+using O5Kit.Behaviour;
+using O5Kit.Control;
+using O5Kit.Core;
+using O5Kit.Eval;
+using O5Kit.Factory;
+using O5Kit.Input;
+using O5Kit.Resource;
+using Overlayer.Compat;
+using Overlayer.Core;
+using Overlayer.IO.Overlay;
+using Overlayer.IO.UnityComponent.Impl;
+using Overlayer.Overlay;
+using Overlayer.Tag.Core;
+using Overlayer.UI;
+using Overlayer.UI.Factory;
+using UnityEngine;
+using UnityEngine.EventSystems;
+using UnityEngine.UI;
+
+[assembly: MelonInfo(typeof(O5DevVerifyMod.VerifyRunner), "O5DevVerifyMod", "1.0.0", "modlist.org")]
+[assembly: MelonGame("modlist.org", "O5Dev")]
+
+namespace O5DevVerifyMod;
+
+[Flags]
+internal enum VerifyFlags
+{
+    None = 0,
+    Alpha = 1,
+    Beta = 2,
+}
+
+public sealed class VerifyRunner : MelonMod
+{
+    private readonly List<string> _failures = new();
+    private int _passed;
+    private bool _active;
+    private bool _done;
+    private int _stepIndex;
+    private int _waitFrames;
+    private int _bootWaitFrames;
+
+    private OvCanvas? _tempCanvas;
+    private OvObject? _tempText;
+    private OvObject? _tempImage;
+    private OvObject? _tempGroup;
+    private OvObject? _tempCustom;
+
+    private O5Context? _kitCtx;
+    private GameObject? _kitRoot;
+    private O5WindowManager? _kitWindows;
+    private readonly List<O5Object> _kitControls = new();
+
+    private HarmonyLib.Harmony? _inputLockHarmony;
+    private GameObject? _inputShieldObj;
+    private Func<bool>? _prevShortcutSuspended;
+    private static volatile bool _blockUserInput;
+
+    private (string Name, Action Run, int WaitAfter)[] _steps = Array.Empty<(string, Action, int)>();
+
+    private static Assembly OverlayerAsm => typeof(MainCore).Assembly;
+    private static Type? TutorialType => OverlayerAsm.GetType("Overlayer.Tutorial.Tutorial");
+    private static Type? HudEditorType => OverlayerAsm.GetType("Overlayer.HudEdit.HudEditor");
+
+    public override void OnInitializeMelon()
+    {
+        _active = string.Equals(Environment.GetEnvironmentVariable("O5DEV_VERIFY"), "1", StringComparison.Ordinal);
+        if (!_active)
+        {
+            return;
+        }
+
+        InstallInputBlock();
+
+        _steps = new (string, Action, int)[]
+        {
+            ("EnvAndRegistrations", TestEnvAndRegistrations, 1),
+            ("FontsAndGlyphs", TestFontsAndGlyphs, 1),
+            ("PanelOpenAndTick", TestPanelOpenAndTick, 4),
+            ("PageTransitionsAndMasking", TestPageTransitionsAndMasking, 4),
+            ("ResizeAndScrollHelpers", TestResizeAndScrollHelpers, 2),
+            ("TutorialOllyStart", TestTutorialStart, 4),
+            ("TutorialOllyVerifyAndStop", TestTutorialVerifyAndStop, 2),
+            ("CanvasOvObjectsAndComponents", TestCanvasAndAllComponents, 4),
+            ("CanvasVerifyAndSerialize", TestCanvasVerifyAndSerialize, 2),
+            ("HudEditorOpenAndExercise", TestHudEditorOpen, 4),
+            ("HudEditorVerifyAndClose", TestHudEditorVerifyAndClose, 2),
+            ("StandaloneO5KitBuild", TestStandaloneO5KitBuild, 4),
+            ("StandaloneO5KitInteractAndDispose", TestStandaloneO5KitInteractAndDispose, 2),
+            ("CleanupAndClosePanel", TestCleanupAndClose, 2),
+        };
+        LoggerInstance.Msg($"O5DEV_VERIFY_START backend={(MelonUtils.IsGameIl2Cpp() ? "IL2CPP" : "Mono")} steps={_steps.Length}");
+    }
+
+    public override void OnUpdate()
+    {
+        if (!_active || _done)
+        {
+            return;
+        }
+
+        EnforceInputBlockFrame();
+
+        if (UICore.Panel == null || O5KitAdapters.Ctx == null || (TagManager.Count == 0 && _bootWaitFrames < 120))
+        {
+            _bootWaitFrames++;
+            if (_bootWaitFrames > 600)
+            {
+                Fail("Bootstrap", "Timed out waiting for Overlayer UICore.Panel / O5KitAdapters.Ctx");
+                Finish();
+            }
+            return;
+        }
+
+        if (_waitFrames > 0)
+        {
+            _waitFrames--;
+            return;
+        }
+
+        if (_stepIndex >= _steps.Length)
+        {
+            Finish();
+            return;
+        }
+
+        var (name, run, waitAfter) = _steps[_stepIndex++];
+        LoggerInstance.Msg($"[VERIFY] Running: {name}");
+        int failuresBefore = _failures.Count;
+        try
+        {
+            run();
+            if (_failures.Count == failuresBefore)
+            {
+                _passed++;
+                LoggerInstance.Msg($"[VERIFY] PASS: {name}");
+            }
+        }
+        catch (Exception ex)
+        {
+            Fail(name, $"Unhandled {ex}");
+        }
+        _waitFrames = waitAfter;
+    }
+
+    private void Check(string step, bool condition, string message)
+    {
+        if (!condition)
+        {
+            Fail(step, message);
+        }
+    }
+
+    private void Fail(string step, string message)
+    {
+        string line = $"{step}: {message}";
+        _failures.Add(line);
+        LoggerInstance.Error($"[VERIFY] FAIL: {line}");
+    }
+
+    private void Finish()
+    {
+        _done = true;
+        TryCleanup();
+        string backend = MelonUtils.IsGameIl2Cpp() ? "IL2CPP" : "Mono";
+        LoggerInstance.Msg($"O5DEV_VERIFY_SUMMARY backend={backend} passed={_passed} failed={_failures.Count} total={_steps.Length}");
+        if (_failures.Count == 0)
+        {
+            LoggerInstance.Msg($"O5DEV_VERIFY_PASS backend={backend}");
+        }
+        else
+        {
+            LoggerInstance.Error($"O5DEV_VERIFY_FAIL backend={backend} count={_failures.Count}");
+        }
+        Application.Quit();
+    }
+
+    private void TryCleanup()
+    {
+        try
+        {
+            if (GetStaticBool(TutorialType, "IsRunning"))
+            {
+                InvokeStatic(TutorialType, "Stop");
+            }
+        }
+        catch { }
+        try
+        {
+            if (GetStaticBool(HudEditorType, "IsOpen"))
+            {
+                InvokeStatic(HudEditorType, "Close");
+            }
+        }
+        catch { }
+        try
+        {
+            if (_tempCanvas != null)
+            {
+                OverlayCore.DeleteOvCanvas(_tempCanvas);
+                _tempCanvas = null;
+            }
+        }
+        catch { }
+        try
+        {
+            foreach (var c in _kitControls) c.Dispose();
+            _kitControls.Clear();
+            _kitWindows?.Dispose();
+            _kitWindows = null;
+            _kitCtx?.Dispose();
+            _kitCtx = null;
+            if (_kitRoot != null) { UnityEngine.Object.Destroy(_kitRoot); _kitRoot = null; }
+        }
+        catch { }
+        try
+        {
+            UninstallInputBlock();
+        }
+        catch { }
+    }
+
+    // ---- User input lock during GUI verification (OS window close X / Alt+F4 stay unaffected) ----
+    private void InstallInputBlock()
+    {
+        _blockUserInput = true;
+        _prevShortcutSuspended = O5ShortcutManager.IsSuspended;
+        O5ShortcutManager.IsSuspended = static () => _blockUserInput;
+        _inputLockHarmony = new HarmonyLib.Harmony("org.modlist.o5dev.verify.inputlock");
+
+        var returnFalse = new HarmonyMethod(typeof(VerifyRunner).GetMethod(nameof(PrefixReturnFalse), BindingFlags.Static | BindingFlags.NonPublic));
+        var returnFalseBool = new HarmonyMethod(typeof(VerifyRunner).GetMethod(nameof(PrefixReturnFalseBool), BindingFlags.Static | BindingFlags.NonPublic));
+        var returnZeroFloat = new HarmonyMethod(typeof(VerifyRunner).GetMethod(nameof(PrefixReturnZeroFloat), BindingFlags.Static | BindingFlags.NonPublic));
+        var returnZeroInt = new HarmonyMethod(typeof(VerifyRunner).GetMethod(nameof(PrefixReturnZeroInt), BindingFlags.Static | BindingFlags.NonPublic));
+        var returnZeroV2 = new HarmonyMethod(typeof(VerifyRunner).GetMethod(nameof(PrefixReturnZeroV2), BindingFlags.Static | BindingFlags.NonPublic));
+        var returnEmptyStr = new HarmonyMethod(typeof(VerifyRunner).GetMethod(nameof(PrefixReturnEmptyString), BindingFlags.Static | BindingFlags.NonPublic));
+
+        void PatchAll(Type? target, string methodName, HarmonyMethod prefix)
+        {
+            if (target == null) return;
+            foreach (var m in target.GetMethods(BindingFlags.Static | BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
+            {
+                if (m.Name != methodName || m.IsAbstract) continue;
+                try { _inputLockHarmony.Patch(m, prefix: prefix); } catch { }
+            }
+        }
+
+        // Block O5Input polling
+        PatchAll(typeof(O5Input), nameof(O5Input.GetKey), returnFalseBool);
+        PatchAll(typeof(O5Input), nameof(O5Input.GetKeyDown), returnFalseBool);
+        PatchAll(typeof(O5Input), nameof(O5Input.GetKeyUp), returnFalseBool);
+        PatchAll(typeof(O5Input), nameof(O5Input.GetMouseButton), returnFalseBool);
+        PatchAll(typeof(O5Input), nameof(O5Input.GetMouseButtonDown), returnFalseBool);
+        PatchAll(typeof(O5Input), nameof(O5Input.GetMouseButtonUp), returnFalseBool);
+        PatchAll(typeof(O5Input), "get_" + nameof(O5Input.AnyKey), returnFalseBool);
+        PatchAll(typeof(O5Input), "get_" + nameof(O5Input.AnyKeyDown), returnFalseBool);
+        PatchAll(typeof(O5Input), "get_" + nameof(O5Input.AnyKeyboardKeyDown), returnFalseBool);
+        PatchAll(typeof(O5Input), nameof(O5Input.GetDownKeyCount), returnZeroInt);
+        PatchAll(typeof(O5Input), "get_" + nameof(O5Input.MouseDelta), returnZeroV2);
+        PatchAll(typeof(O5Input), "get_" + nameof(O5Input.MouseScrollDelta), returnZeroV2);
+        PatchAll(typeof(O5Input), "get_" + nameof(O5Input.CompositionString), returnEmptyStr);
+
+        // Block legacy UnityEngine.Input polling (covers DevHost F12/Alt+Enter, HudEditor, Tutorial, etc.)
+        PatchAll(typeof(UnityEngine.Input), nameof(UnityEngine.Input.GetKey), returnFalseBool);
+        PatchAll(typeof(UnityEngine.Input), nameof(UnityEngine.Input.GetKeyDown), returnFalseBool);
+        PatchAll(typeof(UnityEngine.Input), nameof(UnityEngine.Input.GetKeyUp), returnFalseBool);
+        PatchAll(typeof(UnityEngine.Input), nameof(UnityEngine.Input.GetMouseButton), returnFalseBool);
+        PatchAll(typeof(UnityEngine.Input), nameof(UnityEngine.Input.GetMouseButtonDown), returnFalseBool);
+        PatchAll(typeof(UnityEngine.Input), nameof(UnityEngine.Input.GetMouseButtonUp), returnFalseBool);
+        PatchAll(typeof(UnityEngine.Input), nameof(UnityEngine.Input.GetAxis), returnZeroFloat);
+        PatchAll(typeof(UnityEngine.Input), nameof(UnityEngine.Input.GetAxisRaw), returnZeroFloat);
+        PatchAll(typeof(UnityEngine.Input), "get_" + nameof(UnityEngine.Input.anyKey), returnFalseBool);
+        PatchAll(typeof(UnityEngine.Input), "get_" + nameof(UnityEngine.Input.anyKeyDown), returnFalseBool);
+        PatchAll(typeof(UnityEngine.Input), "get_" + nameof(UnityEngine.Input.mouseScrollDelta), returnZeroV2);
+        PatchAll(typeof(UnityEngine.Input), "get_" + nameof(UnityEngine.Input.inputString), returnEmptyStr);
+
+        // Block HudEditor interactive keyboard/mouse handlers
+        PatchAll(HudEditorType, "HandleKeys", returnFalse);
+        PatchAll(HudEditorType, "HandleMouse", returnFalse);
+    }
+
+    private void EnforceInputBlockFrame()
+    {
+        if (O5ShortcutManager.IsSuspended == null || !O5ShortcutManager.IsSuspended())
+        {
+            _prevShortcutSuspended = O5ShortcutManager.IsSuspended;
+            O5ShortcutManager.IsSuspended = static () => _blockUserInput;
+        }
+
+        if (_inputShieldObj == null)
+        {
+            _inputShieldObj = new GameObject("O5DevVerifyInputShield");
+            UnityEngine.Object.DontDestroyOnLoad(_inputShieldObj);
+            var c = _inputShieldObj.AddComponent<Canvas>();
+            c.renderMode = RenderMode.ScreenSpaceOverlay;
+            c.sortingOrder = short.MaxValue;
+            _inputShieldObj.AddComponent<GraphicRaycaster>();
+            var imgObj = new GameObject("Shield");
+            imgObj.transform.SetParent(_inputShieldObj.transform, false);
+            var rt = imgObj.AddComponent<RectTransform>();
+            rt.anchorMin = Vector2.zero;
+            rt.anchorMax = Vector2.one;
+            rt.offsetMin = Vector2.zero;
+            rt.offsetMax = Vector2.zero;
+            var img = imgObj.AddComponent<Image>();
+            img.color = new Color(0f, 0f, 0f, 0f);
+            img.raycastTarget = true;
+        }
+
+        var es = EventSystem.current;
+        if (es != null)
+        {
+            es.sendNavigationEvents = false;
+            var modules = es.GetComponents<BaseInputModule>();
+            if (modules != null)
+            {
+                for (int i = 0; i < modules.Length; i++)
+                {
+                    if (modules[i] != null && modules[i].enabled)
+                    {
+                        modules[i].enabled = false;
+                    }
+                }
+            }
+        }
+    }
+
+    private void UninstallInputBlock()
+    {
+        _blockUserInput = false;
+        O5ShortcutManager.IsSuspended = _prevShortcutSuspended;
+        _prevShortcutSuspended = null;
+        _inputLockHarmony?.UnpatchSelf();
+        _inputLockHarmony = null;
+        if (_inputShieldObj != null)
+        {
+            UnityEngine.Object.Destroy(_inputShieldObj);
+            _inputShieldObj = null;
+        }
+    }
+
+    private static bool PrefixReturnFalse() => !_blockUserInput;
+    private static bool PrefixReturnFalseBool(ref bool __result) { if (!_blockUserInput) return true; __result = false; return false; }
+    private static bool PrefixReturnZeroFloat(ref float __result) { if (!_blockUserInput) return true; __result = 0f; return false; }
+    private static bool PrefixReturnZeroInt(ref int __result) { if (!_blockUserInput) return true; __result = 0; return false; }
+    private static bool PrefixReturnZeroV2(ref Vector2 __result) { if (!_blockUserInput) return true; __result = Vector2.zero; return false; }
+    private static bool PrefixReturnEmptyString(ref string __result) { if (!_blockUserInput) return true; __result = string.Empty; return false; }
+
+    private static bool GetStaticBool(Type? type, string propName)
+    {
+        if (type == null) return false;
+        PropertyInfo? p = type.GetProperty(propName, BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+        return p != null && (bool)(p.GetValue(null) ?? false);
+    }
+
+    private static object? InvokeStatic(Type? type, string name, params object[] args)
+    {
+        if (type == null) return null;
+        foreach (MethodInfo m in type.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic))
+        {
+            if (m.Name != name) continue;
+            ParameterInfo[] ps = m.GetParameters();
+            if (ps.Length == args.Length)
+            {
+                return m.Invoke(null, args);
+            }
+        }
+        return null;
+    }
+
+    // ---- 1. Host & IL2CPP registrations ----
+    private void TestEnvAndRegistrations()
+    {
+        const string s = "EnvAndRegistrations";
+        Check(s, TMPro.TMP_Settings.defaultFontAsset != null, "TMP_Settings.defaultFontAsset is null");
+        Check(s, O5KitAdapters.Ctx != null, "O5KitAdapters.Ctx is null");
+        Check(s, UICore.Canvas != null && UICore.Panel != null, "UICore Canvas/Panel missing");
+        Check(s, O5ShortcutManager.IsSuspended?.Invoke() == true, "O5ShortcutManager.IsSuspended must return true during verify");
+        Check(s, _inputShieldObj != null && _inputShieldObj.activeInHierarchy, "Input shield overlay not active during verify");
+        Check(s, TutorialType != null, "Could not reflect Overlayer.Tutorial.Tutorial");
+        Check(s, HudEditorType != null, "Could not reflect Overlayer.HudEdit.HudEditor");
+#if IL2CPP
+        Check(s, MelonUtils.IsGameIl2Cpp(), "IL2CPP build must report IsGameIl2Cpp()==true");
+        CheckRegistered<EmptyGraphic>(s);
+        CheckRegistered<DragHandler>(s);
+        CheckRegistered<NonRaycastButton>(s);
+        CheckRegistered<OventHandler>(s);
+        CheckRegistered<ResizeHandle>(s);
+        CheckRegistered<ResizeFrameFollower>(s);
+        CheckRegistered<UIScrollController>(s);
+        CheckRegistered<OvRainComponent>(s);
+        CheckRegistered<OvRainGraphic>(s);
+        CheckRegistered<MovingManComponent>(s);
+        CheckRegistered<ColorRangeComponent>(s);
+#else
+        Check(s, !MelonUtils.IsGameIl2Cpp(), "Mono build must report IsGameIl2Cpp()==false");
+#endif
+    }
+
+#if IL2CPP
+    private void CheckRegistered<T>(string step) where T : Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase
+    {
+        Check(step, Il2CppInterop.Runtime.Il2CppClassPointerStore<T>.NativeClassPtr != IntPtr.Zero,
+            $"NativeClassPtr is Zero for {typeof(T).FullName}");
+    }
+#endif
+
+    // ---- 2. Fonts & Glyphs ----
+    private void TestFontsAndGlyphs()
+    {
+        const string s = "FontsAndGlyphs";
+        var fonts = O5KitAdapters.Ctx.Fonts;
+        Check(s, fonts.Regular != null, "Fonts.Regular is null");
+        Check(s, fonts.Medium != null, "Fonts.Medium is null");
+        Check(s, fonts.Monospace != null, "Fonts.Monospace is null");
+        Check(s, fonts.Icons != null, "Fonts.Icons (O5KitIcons) is null");
+        Check(s, MainCore.Icons?.O5KitFont != null, "MainCore.Icons.O5KitFont is null");
+        Check(s, MainCore.Icons?.OverlayerFont != null, "MainCore.Icons.OverlayerFont is null");
+
+        if (fonts.Regular != null)
+        {
+            string regName = fonts.Regular.name ?? "";
+            Check(s, !regName.Contains("LiberationSans", StringComparison.OrdinalIgnoreCase),
+                $"Fonts.Regular fell back to game font '{regName}' instead of SUIT");
+            Check(s, fonts.Regular.HasCharacter('A', true, true), "Fonts.Regular missing 'A'");
+            Check(s, fonts.Regular.HasCharacter('한', true, true), "Fonts.Regular missing Korean '한'");
+            Check(s, fonts.Regular.HasCharacter('오', true, true), "Fonts.Regular missing Korean '오'");
+        }
+        if (fonts.Monospace != null)
+        {
+            Check(s, fonts.Monospace.HasCharacter('{', true, true), "Fonts.Monospace missing '{'");
+        }
+        if (MainCore.Icons?.O5KitFont != null)
+        {
+            Check(s, MainCore.Icons.O5KitFont.HasCharacter(O5Icons.Triangle, false, true),
+                "O5KitFont missing O5Icons.Triangle glyph");
+        }
+
+        using var standalone = new DefaultFontProvider();
+        Check(s, standalone.Regular != null, "DefaultFontProvider.Regular is null");
+        Check(s, standalone.Medium != null, "DefaultFontProvider.Medium is null");
+        Check(s, standalone.Monospace != null, "DefaultFontProvider.Monospace is null");
+        Check(s, standalone.Icons != null, "DefaultFontProvider.Icons is null");
+    }
+
+    // ---- 3. Panel open + real frame tick + O5ColorSpace ----
+    private void TestPanelOpenAndTick()
+    {
+        const string s = "PanelOpenAndTick";
+        UICore.Open(noAnimate: true);
+        Check(s, UICore.CanvasObj.activeInHierarchy, "UICore.CanvasObj not active after Open");
+        Check(s, UICore.Panel.gameObject.activeInHierarchy, "UICore.Panel not active after Open");
+        Canvas.ForceUpdateCanvases();
+        if (O5ColorSpace.HasGammaVertexColors)
+        {
+            var prop = typeof(Canvas).GetProperty("vertexColorAlwaysGammaSpace");
+            if (prop != null)
+            {
+                bool gamma = (bool)(prop.GetValue(UICore.Canvas) ?? false);
+                Check(s, gamma, "UICore.Canvas.vertexColorAlwaysGammaSpace is false");
+            }
+        }
+    }
+
+    // ---- 4. Page transitions & DiagonalTileGraphic masking ----
+    private void TestPageTransitionsAndMasking()
+    {
+        const string s = "PageTransitionsAndMasking";
+        UICore.OpenMenu();
+        OriginalMenuState[] order =
+        {
+            OriginalMenuState.Overlayer,
+            OriginalMenuState.Settings,
+            OriginalMenuState.Resources,
+            OriginalMenuState.Easing,
+            OriginalMenuState.JS,
+            OriginalMenuState.Docs,
+            OriginalMenuState.Tutorial,
+            OriginalMenuState.Credits,
+            OriginalMenuState.Practice,
+            OriginalMenuState.Overlayer,
+        };
+        foreach (var state in order)
+        {
+            MenuFactory.GoTo((int)state);
+            Canvas.ForceUpdateCanvases();
+        }
+
+        // Every menu tab item must be treated as a specialized click target by UISound
+        // so mouse-down doesn't play Click on top of MenuFactory's PointerClick PlayConfirm().
+        var uiSoundType = OverlayerAsm.GetType("Overlayer.UI.UISound");
+        var isSpec = uiSoundType?.GetMethod("IsSpecializedClickTarget", BindingFlags.Static | BindingFlags.NonPublic);
+        if (isSpec != null && UICore.MenuContent != null)
+        {
+            var triggers = UICore.MenuContent.GetComponentsInChildren<EventTrigger>(true);
+            Check(s, triggers.Length >= 5, $"Expected >=5 menu tab EventTriggers, found {triggers.Length}");
+            foreach (var tr in triggers)
+            {
+                bool specialized = (bool)(isSpec.Invoke(null, new object[] { tr.gameObject }) ?? false);
+                Check(s, specialized, $"Menu tab '{tr.gameObject.name}' not recognized by UISound.IsSpecializedClickTarget (causes double click sound)");
+            }
+        }
+
+        RectTransform ovPage = UICore.Pages[(int)OriginalMenuState.Overlayer];
+        var graphics = ovPage.GetComponentsInChildren<MaskableGraphic>(true);
+        int diagCount = 0;
+        foreach (var g in graphics)
+        {
+            string typeName = g.GetType().Name;
+#if IL2CPP
+            typeName = g.GetIl2CppType().Name;
+#endif
+            if (typeName == "DiagonalTileGraphic")
+            {
+                diagCount++;
+                Check(s, g.maskable, $"DiagonalTileGraphic '{g.name}' has maskable==false");
+#if IL2CPP
+                Check(s, g.m_Corners != null && g.m_Corners.Length == 4,
+                    $"DiagonalTileGraphic '{g.name}' has null/bad m_Corners");
+                Check(s, g.m_OnCullStateChanged != null && g.m_OnCullStateChanged.m_Calls != null && g.m_OnCullStateChanged.m_PersistentCalls != null,
+                    $"DiagonalTileGraphic '{g.name}' has null/hollow m_OnCullStateChanged (would NRE on RectMask2D cull)");
+                g.m_OnCullStateChanged?.Invoke(false);
+#endif
+            }
+        }
+        Check(s, diagCount > 0, "Expected at least 1 DiagonalTileGraphic on PageOverlayer");
+
+        // Exercise UICodeInputField lifecycle (OnEnable/LateUpdate/OnDisable) to catch IL2CPP base.* recursion.
+        RectTransform jsPage = UICore.Pages[(int)OriginalMenuState.JS];
+        if (jsPage != null)
+        {
+            var codeFields = jsPage.GetComponentsInChildren<Overlayer.UI.Objects.Impl.UICodeInputField>(true);
+            foreach (var cf in codeFields)
+            {
+                bool wasActive = cf.gameObject.activeSelf;
+                cf.gameObject.SetActive(true);
+                cf.gameObject.SetActive(false);
+                cf.gameObject.SetActive(wasActive);
+            }
+        }
+    }
+
+    // ---- 5. ResizeFrameFollower & UIScrollController / GetWorldCornersSafe ----
+    private void TestResizeAndScrollHelpers()
+    {
+        const string s = "ResizeAndScrollHelpers";
+        var corners = new Vector3[4];
+        UnityUtils.GetWorldCornersSafe(UICore.Panel, corners);
+        float w = Math.Abs(corners[2].x - corners[0].x);
+        float h = Math.Abs(corners[2].y - corners[0].y);
+        Check(s, w > 50f && h > 50f, $"GetWorldCornersSafe(UICore.Panel) returned degenerate rect ({w}x{h})");
+
+        var followers = UICore.CanvasObj.GetComponentsInChildren<ResizeFrameFollower>(true);
+        Check(s, followers.Length > 0, "No ResizeFrameFollower found under UICore.CanvasObj");
+        foreach (var f in followers)
+        {
+            f.Sync();
+            var rt = f.transform.AsRectTransform();
+            Check(s, rt != null, "ResizeFrameFollower.transform.AsRectTransform() returned null");
+            if (rt != null && f.Panel != null)
+            {
+                Check(s, Vector2.Distance(rt.sizeDelta, f.Panel.sizeDelta) < 1f,
+                    $"ResizeFrameFollower sizeDelta {rt.sizeDelta} != Panel {f.Panel.sizeDelta}");
+            }
+        }
+
+        var scrollers = UICore.Panel.GetComponentsInChildren<UIScrollController>(true);
+        Check(s, scrollers.Length > 0, "No UIScrollController found under UICore.Panel");
+        foreach (var sc in scrollers)
+        {
+            Check(s, sc.transform.AsRectTransform() != null, $"UIScrollController '{sc.name}' AsRectTransform() null");
+        }
+    }
+
+    // ---- 6 & 7. Tutorial (Olly) highlight & placement ----
+    private void TestTutorialStart()
+    {
+        const string s = "TutorialOllyStart";
+        PropertyInfo? chaptersProp = TutorialType?.GetProperty("Chapters", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+        FieldInfo? chaptersField = TutorialType?.GetField("Chapters", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+        var chapters = (chaptersProp?.GetValue(null) ?? chaptersField?.GetValue(null)) as IList;
+        Check(s, chapters != null && chapters.Count >= 2, "Tutorial.Chapters missing");
+        if (chapters == null || chapters.Count < 2) return;
+
+        InvokeStatic(TutorialType, "Start", chapters[1]!, 0, false);
+        Check(s, GetStaticBool(TutorialType, "IsRunning"), "Tutorial.IsRunning is false after Start");
+        Canvas.ForceUpdateCanvases();
+    }
+
+    private void TestTutorialVerifyAndStop()
+    {
+        const string s = "TutorialOllyVerifyAndStop";
+        Check(s, GetStaticBool(TutorialType, "IsRunning"), "Tutorial stopped unexpectedly");
+        FieldInfo? frameField = TutorialType?.GetField("frame", BindingFlags.Static | BindingFlags.NonPublic);
+        FieldInfo? bubbleField = TutorialType?.GetField("bubble", BindingFlags.Static | BindingFlags.NonPublic);
+        var frame = frameField?.GetValue(null) as RectTransform;
+        var bubble = bubbleField?.GetValue(null) as RectTransform;
+        Check(s, frame != null, "Tutorial highlight frame is null");
+        Check(s, bubble != null, "Tutorial Olly bubble is null");
+        if (frame != null && frame.gameObject.activeInHierarchy)
+        {
+            Check(s, frame.sizeDelta.x > 10f && frame.sizeDelta.y > 10f,
+                $"Tutorial highlight frame has degenerate sizeDelta={frame.sizeDelta} (GetWorldCorners bug?)");
+        }
+        if (bubble != null)
+        {
+            var c = new Vector3[4];
+            UnityUtils.GetWorldCornersSafe(bubble, c);
+            Check(s, Math.Abs(c[2].x - c[0].x) > 50f, "Tutorial bubble has zero width");
+        }
+        InvokeStatic(TutorialType, "Stop");
+        Check(s, !GetStaticBool(TutorialType, "IsRunning"), "Tutorial still running after Stop()");
+    }
+
+    // ---- 8 & 9. OvCanvas, OvObject, all 2D/3D/Custom components ----
+    private void TestCanvasAndAllComponents()
+    {
+        const string s = "CanvasOvObjectsAndComponents";
+        _tempCanvas = OverlayCore.CreateOvCanvas();
+        Check(s, _tempCanvas != null, "OverlayCore.CreateOvCanvas() returned null");
+        if (_tempCanvas == null) return;
+        _tempCanvas.Config.Name.Value = "__O5DevVerifyCanvas__";
+
+        _tempText = _tempCanvas.CreateOvObject();
+        _tempText.Config.Name.Value = "VerifyText";
+        _tempText.Config.TextConfig = new TextMeshProUGUISettings();
+        _tempText.Config.TextEngineConfig = OvTextSettings.FromLegacy("FPS {Fps} 한글");
+        _tempText.Config.OutlineConfig = new OutlineSettings();
+        _tempText.Config.ShadowConfig = new ShadowSettings();
+        _tempText.Config.ColorRangeConfig = new ColorRangeSettings();
+        _tempText.Config.MovingManConfig = new MovingManSettings();
+        _tempText.Config.ContentSizeFitterConfig = new ContentSizeFitterSettings();
+        _tempText.ApplyComponent();
+        _tempText.ApplyConfig();
+
+        _tempImage = _tempCanvas.CreateOvObject();
+        _tempImage.Config.Name.Value = "VerifyImage";
+        _tempImage.Config.ImageConfig = new ImageSettings();
+        _tempImage.Config.MaskConfig = new MaskSettings();
+        _tempImage.Config.HasRectMask2D.Value = true;
+        _tempImage.Config.CanvasGroupConfig = new CanvasGroupSettings();
+        _tempImage.ApplyComponent();
+        _tempImage.ApplyConfig();
+
+        _tempGroup = _tempCanvas.CreateOvObject();
+        _tempGroup.Config.Name.Value = "VerifyGroup";
+        _tempGroup.Config.VerticalLayoutGroupConfig = new VerticalLayoutGroupSettings();
+        var child = _tempGroup.CreateOvObject();
+        child.Config.Name.Value = "VerifyChild";
+        child.Config.TextConfig = new TextMeshProUGUISettings();
+        child.Config.TextEngineConfig = OvTextSettings.FromLegacy("Child");
+        _tempGroup.ApplyComponent();
+        _tempGroup.ApplyConfig();
+        child.ApplyComponent();
+        child.ApplyConfig();
+
+        _tempCustom = _tempCanvas.CreateOvObject();
+        _tempCustom.Config.Name.Value = "VerifyCustomAnd3D";
+        _tempCustom.Config.GraphConfig = new GraphSettings();
+        _tempCustom.Config.RainConfig = new RainSettings();
+        _tempCustom.Config.SphereColliderConfig = new SphereColliderSettings();
+        _tempCustom.Config.BoxColliderConfig = new BoxColliderSettings();
+        _tempCustom.Config.CapsuleColliderConfig = new CapsuleColliderSettings();
+        _tempCustom.Config.MeshFilterConfig = new MeshFilterSettings();
+        _tempCustom.Config.MeshRendererConfig = new MeshRendererSettings();
+        _tempCustom.Config.RigidbodyConfig = new RigidbodySettings();
+        _tempCustom.Config.LightConfig = new LightSettings();
+        _tempCustom.ApplyComponent();
+        _tempCustom.ApplyConfig();
+    }
+
+    private void TestCanvasVerifyAndSerialize()
+    {
+        const string s = "CanvasVerifyAndSerialize";
+        Check(s, _tempCanvas != null && _tempText != null && _tempCustom != null, "Temp canvas/objects missing");
+        if (_tempCanvas == null || _tempText == null || _tempCustom == null) return;
+
+        var tmp = _tempText.GameObject.GetComponent<TMPro.TextMeshProUGUI>();
+        Check(s, tmp != null, "VerifyText missing TextMeshProUGUI");
+        if (tmp != null)
+        {
+            Check(s, tmp.font != null, "VerifyText TMP font is null");
+        }
+
+        var rainGraphic = _tempCustom.GameObject.GetComponentInChildren<OvRainGraphic>(true);
+        Check(s, rainGraphic != null, "VerifyCustom missing OvRainGraphic");
+        if (rainGraphic != null)
+        {
+            Check(s, rainGraphic.maskable, "OvRainGraphic.maskable is false");
+#if IL2CPP
+            Check(s, rainGraphic.m_OnCullStateChanged != null, "OvRainGraphic.m_OnCullStateChanged is null");
+#endif
+        }
+
+#if !IL2CPP
+        var graph = _tempCustom.GameObject.GetComponent<OvGraphComponent>();
+        Check(s, graph != null, "VerifyCustom missing OvGraphComponent");
+        if (graph != null)
+        {
+            Check(s, graph.maskable, "OvGraphComponent.maskable is false");
+        }
+#endif
+
+        var canvasToken = _tempCanvas.Config.Serialize();
+        var textToken = _tempText.Config.Serialize();
+        Check(s, canvasToken != null && canvasToken.ToString().Contains("__O5DevVerifyCanvas__"), "OvCanvas Config.Serialize() missing canvas name");
+        Check(s, textToken != null && textToken.ToString().Contains("VerifyText"), "OvObject Config.Serialize() missing VerifyText");
+
+        // Exercise OvCanvasSettingPage + btn_hier_add_text + Add Component -> Text!
+        var pageOverlayerType = OverlayerAsm.GetType("Overlayer.UI.Factory.Page.PageOverlayer");
+        var settingPage = pageOverlayerType?.GetField("settingPage", BindingFlags.Static | BindingFlags.NonPublic)?.GetValue(null);
+        if (settingPage != null)
+        {
+            var spType = settingPage.GetType();
+            spType.GetMethod("Open", new[] { typeof(OvCanvas), typeof(bool) })?.Invoke(settingPage, new object[] { _tempCanvas, true });
+            Canvas.ForceUpdateCanvases();
+
+            // Path 1: click btn_hier_add_text (exact user flow in OvCanvasSettingPage)
+            if (spType.GetField("permanentUiObjects", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(settingPage) is IEnumerable permObjs)
+            {
+                foreach (var o in permObjs)
+                {
+                    if (o is O5Button btn && btn.Id == "btn_hier_add_text")
+                    {
+                        LoggerInstance.Msg("[VERIFY] Clicking btn_hier_add_text...");
+                        btn.Click();
+                        Canvas.ForceUpdateCanvases();
+                        break;
+                    }
+                }
+            }
+
+            // Path 2: create empty object and select "Text" in Add Component dropdown
+            if (spType.GetMethod("CreateChildObject", BindingFlags.Instance | BindingFlags.NonPublic)?.Invoke(settingPage, null) is OvObject emptyObj)
+            {
+                spType.GetMethod("SelectObject", BindingFlags.Instance | BindingFlags.NonPublic)?.Invoke(settingPage, new object[] { emptyObj });
+                Canvas.ForceUpdateCanvases();
+                if (spType.GetField("inspectorBuilder", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(settingPage) is object builder)
+                {
+                    var ctrls = builder.GetType().GetField("controls", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(builder) as IEnumerable;
+                    if (ctrls != null)
+                    {
+                        foreach (var c in ctrls)
+                        {
+                            if (c is O5Dropdown<string> dd && dd.Id == "add_component")
+                            {
+                                LoggerInstance.Msg("[VERIFY] Selecting 'Text' in add_component dropdown...");
+                                dd.Set("Text", true);
+                                Canvas.ForceUpdateCanvases();
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Stress GC while UICodeInputField + MaskableGraphic are active so Boehm GC regressions fail immediately.
+            GC.Collect();
+            Canvas.ForceUpdateCanvases();
+        }
+    }
+
+    // ---- 10 & 11. HUD Editor full flow ----
+    private void TestHudEditorOpen()
+    {
+        const string s = "HudEditorOpenAndExercise";
+        InvokeStatic(HudEditorType, "Open");
+        Check(s, GetStaticBool(HudEditorType, "IsOpen"), "HudEditor.IsOpen is false after Open()");
+        Canvas.ForceUpdateCanvases();
+
+        InvokeStatic(HudEditorType, "Tick");
+        Canvas.ForceUpdateCanvases();
+
+        FieldInfo? elementsField = HudEditorType?.GetField("elements", BindingFlags.Static | BindingFlags.NonPublic);
+        FieldInfo? selectionField = HudEditorType?.GetField("selection", BindingFlags.Static | BindingFlags.NonPublic);
+        if (elementsField?.GetValue(null) is IEnumerable els && selectionField?.GetValue(null) is IList sel)
+        {
+            sel.Clear();
+            foreach (var el in els)
+            {
+                var objField = el.GetType().GetField("Object", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                if (ReferenceEquals(objField?.GetValue(el), _tempText))
+                {
+                    sel.Add(el);
+                    break;
+                }
+            }
+            Check(s, sel.Count == 1, "Failed to find _tempText in HudEditor.elements");
+            FieldInfo? allPropsField = HudEditorType?.GetField("allPropsShown", BindingFlags.Static | BindingFlags.NonPublic);
+            allPropsField?.SetValue(null, true);
+            InvokeStatic(HudEditorType, "RefreshPanel");
+            InvokeStatic(HudEditorType, "Tick");
+            Canvas.ForceUpdateCanvases();
+            allPropsField?.SetValue(null, false);
+            InvokeStatic(HudEditorType, "RefreshPanel");
+        }
+        // Also exercise HudEditor's CreateOnCanvas(NewKind.Text, _tempCanvas)
+        var newKindType = OverlayerAsm.GetType("Overlayer.HudEdit.NewKind");
+        if (newKindType != null && _tempCanvas != null)
+        {
+            object textKind = Enum.Parse(newKindType, "Text");
+            InvokeStatic(HudEditorType, "CreateOnCanvas", textKind, _tempCanvas);
+            InvokeStatic(HudEditorType, "Tick");
+            Canvas.ForceUpdateCanvases();
+        }
+        InvokeStatic(HudEditorType, "Tick");
+        Canvas.ForceUpdateCanvases();
+    }
+
+    private void TestHudEditorVerifyAndClose()
+    {
+        const string s = "HudEditorVerifyAndClose";
+        Check(s, GetStaticBool(HudEditorType, "IsOpen"), "HudEditor closed unexpectedly");
+        InvokeStatic(HudEditorType, "Tick");
+
+        FieldInfo? placementField = HudEditorType?.GetField("placementButton", BindingFlags.Static | BindingFlags.NonPublic);
+        if (placementField?.GetValue(null) is O5Button pb && pb.Label != null)
+        {
+            string txt = pb.Label.text ?? "";
+            var font = pb.Label.font;
+            Check(s, font != null, "HudEditor placementButton font is null");
+            if (font != null)
+            {
+                foreach (char ch in txt)
+                {
+                    if (!char.IsWhiteSpace(ch))
+                    {
+                        Check(s, font.HasCharacter(ch, true, true),
+                            $"HudEditor placementButton font '{font.name}' missing glyph U+{(int)ch:X4} ('{ch}') in '{txt}'");
+                    }
+                }
+            }
+        }
+
+        FieldInfo? rootField = HudEditorType?.GetField("root", BindingFlags.Static | BindingFlags.NonPublic);
+        if (rootField?.GetValue(null) is RectTransform hudRoot)
+        {
+            var tmps = hudRoot.GetComponentsInChildren<TMPro.TextMeshProUGUI>(false);
+            Check(s, tmps.Length > 5, $"Expected >5 active TMP_Text in HudEditor, found {tmps.Length}");
+            foreach (var t in tmps)
+            {
+                Check(s, t.font != null, $"HudEditor TMP '{t.name}' has null font");
+            }
+        }
+
+        // Select AutoLayout group and verify alignButtons labels & all-properties inspector.
+        FieldInfo? elementsField = HudEditorType?.GetField("elements", BindingFlags.Static | BindingFlags.NonPublic);
+        FieldInfo? selectionField = HudEditorType?.GetField("selection", BindingFlags.Static | BindingFlags.NonPublic);
+        if (elementsField?.GetValue(null) is IEnumerable els && selectionField?.GetValue(null) is IList sel)
+        {
+            sel.Clear();
+            foreach (var el in els)
+            {
+                var objField = el.GetType().GetField("Object", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                if (ReferenceEquals(objField?.GetValue(el), _tempGroup))
+                {
+                    sel.Add(el);
+                    break;
+                }
+            }
+            Check(s, sel.Count == 1, "Failed to find _tempGroup in HudEditor.elements");
+            InvokeStatic(HudEditorType, "RefreshPanel");
+            InvokeStatic(HudEditorType, "Tick");
+            Canvas.ForceUpdateCanvases();
+
+            FieldInfo? alignField = HudEditorType?.GetField("alignButtons", BindingFlags.Static | BindingFlags.NonPublic);
+            if (alignField?.GetValue(null) is O5Button[] alignBtns && alignBtns.Length == 3)
+            {
+                for (int i = 0; i < 3; i++)
+                {
+                    string lbl = alignBtns[i]?.Label?.text ?? "";
+                    Check(s, !string.IsNullOrWhiteSpace(lbl), $"HudEditor AutoLayout alignButtons[{i}] has empty label");
+                }
+            }
+
+            FieldInfo? allPropsField = HudEditorType?.GetField("allPropsShown", BindingFlags.Static | BindingFlags.NonPublic);
+            allPropsField?.SetValue(null, true);
+            InvokeStatic(HudEditorType, "RefreshPanel");
+            InvokeStatic(HudEditorType, "Tick");
+            Canvas.ForceUpdateCanvases();
+            allPropsField?.SetValue(null, false);
+        }
+
+        InvokeStatic(HudEditorType, "Close");
+        Check(s, !GetStaticBool(HudEditorType, "IsOpen"), "HudEditor still open after Close()");
+        if (_tempCanvas != null)
+        {
+            OverlayCore.DeleteOvCanvas(_tempCanvas);
+            _tempCanvas = null;
+            _tempText = _tempImage = _tempGroup = _tempCustom = null;
+        }
+    }
+
+    // ---- 12 & 13. Standalone O5Kit Control Matrix ----
+    private void TestStandaloneO5KitBuild()
+    {
+        const string s = "StandaloneO5KitBuild";
+        _kitCtx = new O5Context(new O5Config { UIScale = 1f }, O5Theme.Dark);
+        _kitRoot = new GameObject("O5DevVerifyKitRoot");
+        UnityEngine.Object.DontDestroyOnLoad(_kitRoot);
+
+        _kitWindows = O5WindowManager.Create(_kitCtx, _kitRoot.transform, "O5DevVerifyCanvas");
+        var canvas = _kitWindows.Canvas;
+        var win = _kitWindows.Create(new O5WindowOptions
+        {
+            Id = "verify-win",
+            Title = "Verify O5Kit",
+            Size = new Vector2(540f, 420f),
+            Resizable = true,
+            Draggable = true,
+        });
+        Check(s, win != null && win.Content != null, "O5WindowManager.Open failed");
+        if (win == null) return;
+
+        var (_, content, scroller) = O5Factory.ScrollView(_kitCtx, win.Content!, spacing: 8f);
+        Check(s, content != null && scroller != null, "O5Factory.ScrollView failed");
+        if (content == null) return;
+
+        var (_, cardBody) = O5Factory.Card(_kitCtx, content, "Verify Card", true, _ => { }, null, showDeleteButton: false);
+        _kitControls.Add(O5Factory.Button(_kitCtx, O5Factory.Row(_kitCtx, cardBody), "v.btn", new O5ButtonOptions { Text = "Click", OnClick = () => { } }));
+        _kitControls.Add(O5Factory.Toggle(_kitCtx, O5Factory.Row(_kitCtx, cardBody), "v.tgl", new O5ToggleOptions { Text = "Toggle", Value = true, OnChanged = _ => { } }));
+        _kitControls.Add(O5Factory.Slider(_kitCtx, O5Factory.Row(_kitCtx, cardBody), "v.sld", new O5SliderOptions { Label = "Slider", Min = 0, Max = 100, Value = 42, OnChanged = _ => { } }));
+        _kitControls.Add(O5Factory.Input(_kitCtx, O5Factory.Row(_kitCtx, cardBody), "v.inp", new O5InputOptions { Value = "hello", Placeholder = "Type...", OnChanged = _ => { } }));
+        _kitControls.Add(O5Factory.DropDown(_kitCtx, O5Factory.Row(_kitCtx, cardBody), "v.dd", new O5DropdownOptions<string>
+        {
+            Values = new[] { "A", "B", "C" },
+            Value = "B",
+            OnChanged = _ => { },
+        }));
+        _kitControls.Add(O5Factory.MultiDropDown(_kitCtx, O5Factory.Row(_kitCtx, cardBody), "v.mdd", new O5MultiDropdownOptions<VerifyFlags>
+        {
+            Values = new[] { VerifyFlags.Alpha, VerifyFlags.Beta },
+            Value = VerifyFlags.Alpha,
+            OnChanged = _ => { },
+        }));
+        _kitControls.Add(O5Factory.Segmented(_kitCtx, O5Factory.Row(_kitCtx, cardBody), "v.seg", new O5SegmentedOptions<int>
+        {
+            Values = new[] { 1, 2, 3 },
+            Display = v => $"Opt {v}",
+            Value = 2,
+            OnChanged = _ => { },
+        }));
+        _kitControls.Add(O5Factory.ColorPicker(_kitCtx, O5Factory.Row(_kitCtx, cardBody), "v.col", new O5ColorPickerOptions
+        {
+            CanvasRect = canvas.Canvas.transform.AsRectTransform(),
+            Label = "Color",
+            Value = new Color(0.4f, 0.6f, 0.9f, 1f),
+            OnChanged = _ => { },
+        }));
+
+        Canvas.ForceUpdateCanvases();
+        _kitCtx.Shapes.Tick(canvas.Canvas.scaleFactor);
+    }
+
+    private void TestStandaloneO5KitInteractAndDispose()
+    {
+        const string s = "StandaloneO5KitInteractAndDispose";
+        Check(s, _kitCtx != null && _kitControls.Count == 8, $"Expected 8 O5Kit controls, got {_kitControls.Count}");
+        if (_kitCtx == null) return;
+
+        _kitCtx.SetTheme(O5Theme.Light);
+        _kitCtx.SetTheme(O5Theme.Overlayer);
+        Canvas.ForceUpdateCanvases();
+
+        var corners = new Vector3[4];
+        UnityUtils.GetWorldCornersSafe(_kitControls[0].Rect, corners);
+        Check(s, Math.Abs(corners[2].x - corners[0].x) > 10f, "O5Button GetWorldCornersSafe returned zero width");
+
+        var (val, state) = Evaluator<double>.Evaluate("2 + 3 * 4", 0d, -100d, 100d);
+        Check(s, state == EvalState.Ok && Math.Abs(val - 14d) < 1e-6, $"Evaluator failed: val={val} state={state}");
+
+        O5ShortcutManager.Register("verify.key", new O5KeyCombo(KeyCode.F9, KeyCode.LeftControl), 0f, _ => { });
+        O5ShortcutManager.HandleUpdate();
+        O5ShortcutManager.Unregister("verify.key");
+
+        foreach (var c in _kitControls) c.Dispose();
+        _kitControls.Clear();
+        _kitWindows?.Dispose();
+        _kitWindows = null;
+        _kitCtx.Dispose();
+        _kitCtx = null;
+        if (_kitRoot != null)
+        {
+            UnityEngine.Object.Destroy(_kitRoot);
+            _kitRoot = null;
+        }
+    }
+
+    // ---- 14. Clean close ----
+    private void TestCleanupAndClose()
+    {
+        const string s = "CleanupAndClosePanel";
+        UICore.Close(noAnimate: true);
+        Check(s, !UICore.CanvasObj.activeInHierarchy, "UICore.CanvasObj still active after Close");
+    }
+}

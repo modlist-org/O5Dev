@@ -60,12 +60,13 @@ Self-build Linux x64 Unity 6000.3 development target and reference assemblies fo
 ./o5dev runtime                       # install local .NET 6.0.36 runtime into .dotnet/
 ./o5dev mod [mono|il2cpp|all]         # build & deploy O5Kit + Overlayer (--debug for Debug_ML*)
 ./o5dev run [mono|il2cpp]             # launch player with MelonLoader (--no-loader, --headless, --quit-after N)
+./o5dev verify [mono|il2cpp|all]      # run automated in-engine 14-step verification suite (--gui/--headless)
 ./o5dev doctor                        # check Unity, .NET, players, loaders, interop, Overlayer & .NET 6
 ./o5dev test                          # run Overlayer unit tests (./test.sh)
 python3 -m unittest discover -s tools -p 'test_*.py'   # run o5dev CLI tests
 ```
 
-In the Unity Editor, use **`O5Dev > Build > Mono`** and **`O5Dev > Build > IL2CPP`**. Both players build the empty [`Assets/Scenes/SampleScene.unity`](Assets/Scenes/SampleScene.unity) scene as `modlist.org` / `O5Dev` `1.0.0` with Legacy + New Input, .NET 4.x API compatibility, Unity Splash Screen disabled, and managed/engine stripping disabled (`stripEngineCode = false`) + [`Assets/link.xml`](Assets/link.xml). Mono builds with `BuildOptions.None` (no `Development Build` watermark); IL2CPP keeps `BuildOptions.Development` + `Il2CppCompilerConfiguration.Debug` so `Il2CppAssemblyGenerator` produces interop assemblies cleanly. `./o5dev run` also passes `--melonloader.disablestartscreen` for fast startup.
+In the Unity Editor, use **`O5Dev > Build > Mono`** and **`O5Dev > Build > IL2CPP`**. Both players build the empty [`Assets/Scenes/SampleScene.unity`](Assets/Scenes/SampleScene.unity) scene as `modlist.org` / `O5Dev` `1.0.0` with Legacy + New Input, .NET 4.x API compatibility, Unity Splash Screen disabled, and managed/engine stripping disabled (`stripEngineCode = false`) + [`Assets/link.xml`](Assets/link.xml). Both Mono and IL2CPP build with `BuildOptions.None` (fast startup, no `Development Build` watermark; IL2CPP uses `Il2CppCompilerConfiguration.Release` `-O2`). `./o5dev run` also passes `--melonloader.disablestartscreen` for fast startup.
 
 # 🧩 Project References
 
@@ -88,10 +89,11 @@ All sibling repositories wire their `Directory.Build.example.props` / `Directory
 - [`Assets/TextMesh Pro/`](Assets/TextMesh%20Pro): Bundled TMP Essential Resources (`TMP Settings.asset`, `LiberationSans SDF.asset`, `Default Style Sheet.asset`, `EmojiOne`, `Shaders/`).
 - [`ProjectSettings/GraphicsSettings.asset`](ProjectSettings/GraphicsSettings.asset): Keeps `TextMeshPro/Mobile/Distance Field`, `TextMeshPro/Distance Field`, `TextMeshPro/Sprite`, and `TextMeshPro/Mobile/Bitmap` in `m_AlwaysIncludedShaders`.
 - [`Assets/link.xml`](Assets/link.xml): Preserves `UnityEngine.*` modules and `Unity.TextMeshPro` (`preserve="all"`) so `UnityLinker` keeps full constructors/APIs in IL2CPP `Il2CppAssemblies`.
-- [`Assets/Editor/O5DevBuild.cs`](Assets/Editor/O5DevBuild.cs) & [`tools/o5dev.py`](tools/o5dev.py): Batch build scripts, loader/runtime setup, Mono `UserLibs` staging, and diagnostics.
+- [`Assets/Editor/O5DevBuild.cs`](Assets/Editor/O5DevBuild.cs) & [`tools/o5dev.py`](tools/o5dev.py): Batch build scripts, loader/runtime setup, Mono `UserLibs` staging, IL2CPP plugin staging, and diagnostics.
+- [`tools/O5DevIl2CppPlugin/`](tools/O5DevIl2CppPlugin): MelonLoader plugin staged into `Builds/IL2CPP/Plugins/O5DevIl2CppPlugin.dll` by `./o5dev loader il2cpp`. Resolves `Il2CppInterop`'s 6 Linux Unity 6 (`6000.3.21f1`, Metadata v39) native hook targets (`Class::Init`, `Class::FromIl2CppType`, `Class::FromName`, `Class::GetFieldDefaultValue`, `GlobalMetadata::GetTypeInfoFromTypeDefinitionIndex`, `GenericMethod::GetMethod`) from `GameAssembly.so` or Unity's separate `O5Dev_BackUpThisFolder_ButDontShipItWithYourGame/GameAssembly.debug` ELF `.symtab` so MelonLoader's `Il2Cpp` support module and mods load cleanly at runtime.
 
 > [!NOTE]
-> On Linux with Unity `6000.3.21f1` (IL2CPP Metadata v39), upstream MelonLoader `v0.7.3` (`Il2CppInterop` `1.5.1`) completes `Il2CppAssemblyGenerator` cleanly with IL2CPP's unstripped build (`Assembly Generation Successful!`), then hits an upstream `Class::Init signatures have been exhausted` SIGSEGV when initializing `Il2CppInterop` at runtime. Use the **Mono** host (`./o5dev run mono`) for live Overlayer/O5Kit testing, and use the **IL2CPP** build (`./o5dev run il2cpp --headless --quit-after 5` / `--no-loader` + `./o5dev mod il2cpp`) for interop generation, compilation checks, and bare engine runs.
+> Both **Mono** (`./o5dev run mono`) and **IL2CPP** (`./o5dev run il2cpp`) hosts build with `BuildOptions.None` (no `Development Build` watermark; IL2CPP uses `Il2CppCompilerConfiguration.Release` `-O2`) and load MelonLoader `v0.7.3` + Overlayer/O5Kit at runtime on Linux Unity `6000.3.21f1`. Keep `Builds/IL2CPP/O5Dev_BackUpThisFolder_ButDontShipItWithYourGame/GameAssembly.debug` alongside the IL2CPP build so `O5DevIl2CppPlugin` can read its `.symtab`.
 
 > [!NOTE]
 > Logs are written to `Logs/build-*.log` (Unity builds) and `Builds/<backend>/MelonLoader/Latest.log`. Override the .NET 6 runtime directory with `O5DEV_DOTNET_ROOT` if needed (`DOTNET_MULTILEVEL_LOOKUP=0` and IL2CPP `DOTNET_ReadyToRun=0` are applied automatically by `./o5dev run`).
