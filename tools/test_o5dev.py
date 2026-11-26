@@ -35,6 +35,10 @@ class O5DevTests(unittest.TestCase):
             self.assertEqual(o5dev.find_game_managed(root), managed)
             self.assertEqual(o5dev.find_game_managed(root / "Sample_Data"), managed)
             self.assertEqual(o5dev.find_game_managed(managed), managed)
+            il2 = root / "il2game" / "MelonLoader" / "Il2CppAssemblies"
+            il2.mkdir(parents=True)
+            (il2 / "UnityEngine.CoreModule.dll").write_bytes(b"dll")
+            self.assertEqual(o5dev.find_game_managed(root / "il2game"), il2)
 
     def test_run_options_follow_backend(self):
         args = o5dev.make_parser().parse_args(["run", "mono", "--no-loader", "--headless"])

@@ -351,33 +351,53 @@ def find_game_managed(target: Path) -> Path:
         return target
     if (target / "Managed" / "UnityEngine.CoreModule.dll").is_file():
         return target / "Managed"
+    if (target / "MelonLoader" / "Il2CppAssemblies" / "UnityEngine.CoreModule.dll").is_file():
+        return target / "MelonLoader" / "Il2CppAssemblies"
     for child in sorted(target.iterdir()) if target.is_dir() else ():
         managed = child / "Managed"
         if child.is_dir() and child.name.endswith("_Data") and (managed / "UnityEngine.CoreModule.dll").is_file():
             return managed
-    raise O5DevError(f"Could not find *_Data/Managed/UnityEngine.CoreModule.dll under: {target}")
+    raise O5DevError(f"Could not find *_Data/Managed or MelonLoader/Il2CppAssemblies under: {target}")
+
+
+def dotnet6_shared_dir() -> Path | None:
+    for root in filter(None, (os.environ.get("O5DEV_DOTNET_ROOT"), str(ROOT / ".dotnet"))):
+        base = Path(root) / "shared" / "Microsoft.NETCore.App"
+        if base.is_dir():
+            versions = sorted((p for p in base.iterdir() if p.is_dir() and p.name.startswith("6.")), reverse=True)
+            if versions:
+                return versions[0]
+    return None
 
 
 def check_compat(target: Path) -> None:
     managed = find_game_managed(target)
+    is_il2cpp = managed.name == "Il2CppAssemblies" or (managed / "Il2Cppmscorlib.dll").is_file()
     game_root = managed.parent.parent
-    build_root = OVERLAYER / ".build" / "Release_ML" / "Overlayer"
+    config = "Release_ML_IL2CPP" if is_il2cpp else "Release_ML"
+    build_root = OVERLAYER / ".build" / config / "Overlayer"
     o5kit_dll = build_root / "UserLibs" / "O5Kit.1.0.dll"
     overlayer_dll = build_root / "Mods" / "Overlayer.dll"
-    require_file(o5kit_dll, "Run ./o5dev mod mono first")
-    require_file(overlayer_dll, "Run ./o5dev mod mono first")
+    hint_backend = "il2cpp" if is_il2cpp else "mono"
+    require_file(o5kit_dll, f"Run ./o5dev mod {hint_backend} first")
+    require_file(overlayer_dll, f"Run ./o5dev mod {hint_backend} first")
 
     genrefs = OVERLAYER / "tool" / "GenRefs" / "GenRefs.csproj"
     require_file(genrefs, "Overlayer must be a sibling directory")
     run_command(["dotnet", "build", str(genrefs), "-c", "Release", "--nologo", "-v", "q"])
 
+    loader_sub = "net6" if is_il2cpp else "net35"
     search_dirs = [managed]
-    ml_net35 = game_root / "MelonLoader" / "net35"
-    if ml_net35.is_dir():
-        search_dirs.append(ml_net35)
-    elif (game_dir("mono") / "MelonLoader" / "net35").is_dir():
-        search_dirs.append(game_dir("mono") / "MelonLoader" / "net35")
+    ml_dir = game_root / "MelonLoader" / loader_sub
+    if ml_dir.is_dir():
+        search_dirs.append(ml_dir)
+    elif (game_dir(hint_backend) / "MelonLoader" / loader_sub).is_dir():
+        search_dirs.append(game_dir(hint_backend) / "MelonLoader" / loader_sub)
     search_dirs.append(build_root / "UserLibs")
+    if is_il2cpp:
+        net6_dir = dotnet6_shared_dir()
+        if net6_dir is not None:
+            search_dirs.append(net6_dir)
 
     for dll in (o5kit_dll, overlayer_dll):
         run_command([
