@@ -69,6 +69,13 @@ public sealed class VerifyRunner : MelonMod
     private static Assembly OverlayerAsm => typeof(MainCore).Assembly;
     private static Type? TutorialType => OverlayerAsm.GetType("Overlayer.Tutorial.Tutorial");
     private static Type? HudEditorType => OverlayerAsm.GetType("Overlayer.HudEdit.HudEditor");
+    private static Type? KeyboardNavType => OverlayerAsm.GetType("Overlayer.UI.UIKeyboardNav");
+
+    private string? _shotsDir;
+    private RectTransform? _navDropdownHeader;
+    private RectTransform? _navColorToggleArea;
+    private double _savedSliderSensitivity;
+    private bool _savedShowTooltip;
 
     public override void OnInitializeMelon()
     {
@@ -76,6 +83,11 @@ public sealed class VerifyRunner : MelonMod
         if (!_active)
         {
             return;
+        }
+        _shotsDir = Environment.GetEnvironmentVariable("O5DEV_VERIFY_SHOTS_DIR");
+        if (!string.IsNullOrWhiteSpace(_shotsDir))
+        {
+            System.IO.Directory.CreateDirectory(_shotsDir);
         }
 
         InstallInputBlock();
@@ -91,10 +103,24 @@ public sealed class VerifyRunner : MelonMod
             ("TutorialOllyVerifyAndStop", TestTutorialVerifyAndStop, 2),
             ("CanvasOvObjectsAndComponents", TestCanvasAndAllComponents, 4),
             ("CanvasVerifyAndSerialize", TestCanvasVerifyAndSerialize, 2),
+            ("KeyboardNavMenuAndTab", TestKeyboardNavMenuAndTab, 4),
+            ("KeyboardNavEnterSettings", TestKeyboardNavEnterSettings, 35),
+            ("KeyboardNavSettingsDropdown", TestKeyboardNavSettingsDropdown, 18),
+            ("KeyboardNavDropdownRow", TestKeyboardNavDropdownRow, 4),
+            ("KeyboardNavDropdownEscAndSlider", TestKeyboardNavDropdownEscAndSlider, 6),
+            ("KeyboardNavToggle", TestKeyboardNavToggle, 4),
+            ("KeyboardNavInput", TestKeyboardNavInput, 4),
+            ("KeyboardNavColorPickerOpen", TestKeyboardNavColorPickerOpen, 22),
+            ("KeyboardNavColorPickerShot", TestKeyboardNavColorPickerShot, 4),
+            ("KeyboardNavColorPickerEsc", TestKeyboardNavColorPickerEsc, 22),
+            ("KeyboardNavOverlayerGo", TestKeyboardNavOverlayerGo, 35),
+            ("KeyboardNavOverlayerTile", TestKeyboardNavOverlayerTile, 4),
+            ("KeyboardNavEscClear", TestKeyboardNavEscClear, 4),
             ("HudEditorOpenAndExercise", TestHudEditorOpen, 4),
             ("HudEditorVerifyAndClose", TestHudEditorVerifyAndClose, 2),
             ("StandaloneO5KitBuild", TestStandaloneO5KitBuild, 4),
             ("StandaloneO5KitInteractAndDispose", TestStandaloneO5KitInteractAndDispose, 2),
+            ("SetupIntroBlocksUntilFinish", TestSetupIntroBlocksUntilFinish, 2),
             ("CleanupAndClosePanel", TestCleanupAndClose, 2),
         };
         LoggerInstance.Msg($"O5DEV_VERIFY_START backend={(MelonUtils.IsGameIl2Cpp() ? "IL2CPP" : "Mono")} steps={_steps.Length}");
@@ -1035,6 +1061,483 @@ public sealed class VerifyRunner : MelonMod
         {
             UnityEngine.Object.Destroy(_kitRoot);
             _kitRoot = null;
+        }
+    }
+
+    // ---- Keyboard Navigation (Tab / Arrows / Enter / Esc / Olly-style Focus Frame) ----
+    private void CaptureShot(string name)
+    {
+        if (string.IsNullOrWhiteSpace(_shotsDir)) return;
+        string backend = MelonUtils.IsGameIl2Cpp() ? "il2cpp" : "mono";
+        string path = System.IO.Path.Combine(_shotsDir, $"{backend}_{name}.png");
+        ScreenCapture.CaptureScreenshot(path);
+        LoggerInstance.Msg($"[VERIFY] Shot queued: {path}");
+    }
+
+    private static RectTransform? NavFocused =>
+        KeyboardNavType?.GetProperty("Focused", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)?.GetValue(null) as RectTransform;
+
+    private static int NavCandidateCount =>
+        (int)(KeyboardNavType?.GetProperty("CandidateCount", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)?.GetValue(null) ?? 0);
+
+    private static void NavCall(string method, params object[] args)
+    {
+        var m = KeyboardNavType?.GetMethod(method, BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+        if (m == null) throw new MissingMethodException("UIKeyboardNav", method);
+        m.Invoke(null, args);
+    }
+
+    private static bool NavAdjustSlider(int dir)
+    {
+        var m = KeyboardNavType?.GetMethod("TryAdjustFocusedSlider", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+        if (m == null) throw new MissingMethodException("UIKeyboardNav", "TryAdjustFocusedSlider");
+        return (bool)(m.Invoke(null, new object[] { dir }) ?? false);
+    }
+
+    private static RectTransform? GetFocusFrameRect()
+    {
+        if (UICore.CanvasObj == null) return null;
+        var tr = UICore.CanvasObj.transform.Find("KeyboardFocusFrame");
+        return tr != null ? tr.GetComponent<RectTransform>() : null;
+    }
+
+    private static bool StepUntilFocused(Func<RectTransform, bool> predicate, int maxSteps = 120)
+    {
+        for (int i = 0; i < maxSteps; i++)
+        {
+            NavCall("StepSequential", 1);
+            var f = NavFocused;
+            if (f != null && predicate(f)) return true;
+        }
+        return false;
+    }
+
+    private void TestKeyboardNavMenuAndTab()
+    {
+        const string s = "KeyboardNavMenuAndTab";
+        Check(s, KeyboardNavType != null, "Overlayer.UI.UIKeyboardNav type not found");
+        if (KeyboardNavType == null) return;
+
+        // Ensure OvCanvasSettingPage from earlier canvas test is closed instantly so PageOverlayer shows its tile grid.
+        var pageOverlayerType = OverlayerAsm.GetType("Overlayer.UI.Factory.Page.PageOverlayer");
+        var settingPage = pageOverlayerType?.GetField("settingPage", BindingFlags.Static | BindingFlags.NonPublic)?.GetValue(null);
+        settingPage?.GetType().GetMethod("Close", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { typeof(bool) }, null)?.Invoke(settingPage, new object[] { true });
+
+        UICore.Open(noAnimate: true);
+        UICore.OpenMenu();
+        MenuFactory.GoTo((int)OriginalMenuState.Overlayer);
+        Canvas.ForceUpdateCanvases();
+
+        NavCall("ClearFocus");
+        int count = NavCandidateCount;
+        Check(s, count >= 10, $"Expected >=10 keyboard nav candidates on Overlayer page, got {count}");
+
+        NavCall("StepSequential", 1);
+        var first = NavFocused;
+        Check(s, first != null, "First Tab did not focus any element");
+
+        // Step to the Settings sidebar menu tab.
+        bool foundSettings = StepUntilFocused(rt =>
+            UICore.MenuContent != null
+            && rt.IsChildOf(UICore.MenuContent)
+            && rt.gameObject.name.IndexOf("Settings", StringComparison.OrdinalIgnoreCase) >= 0);
+        Check(s, foundSettings, "Could not Tab to Settings sidebar menu tab");
+        var settingsTab = NavFocused;
+
+        // Verify Shift+Tab moves backward and Tab returns to Settings tab.
+        NavCall("StepSequential", -1);
+        var prev = NavFocused;
+        Check(s, prev != null && prev != settingsTab, "Shift+Tab did not move to previous candidate");
+        NavCall("StepSequential", 1);
+        Check(s, NavFocused == settingsTab, "Tab did not return to Settings sidebar tab");
+
+        NavCall("UpdateFrame");
+        var frame = GetFocusFrameRect();
+        Check(s, frame != null && frame.gameObject.activeSelf, "KeyboardFocusFrame not visible when sidebar tab focused");
+        if (frame != null)
+        {
+            Check(s, frame.sizeDelta.x > 20f && frame.sizeDelta.y > 20f,
+                $"KeyboardFocusFrame has degenerate size: {frame.sizeDelta}");
+        }
+
+        CaptureShot("01_sidebar_settings_tab");
+    }
+
+    private void TestKeyboardNavEnterSettings()
+    {
+        const string s = "KeyboardNavEnterSettings";
+        // Press Enter on the focused Settings sidebar tab -> should switch page to Settings!
+        NavCall("ActivateFocused");
+        Canvas.ForceUpdateCanvases();
+        Check(s, UICore.CurrentMenuState == (int)OriginalMenuState.Settings,
+            $"Enter on Settings tab did not switch page (CurrentMenuState={UICore.CurrentMenuState})");
+
+        // Press RightArrow from sidebar immediately (even mid-slide!) -> spatial nav must jump into PageSettings!
+        NavCall("StepDirectional", Vector2.right);
+        var jumped = NavFocused;
+        Check(s, jumped != null && PageFactory.PagesContaner != null && jumped.IsChildOf(PageFactory.PagesContaner),
+            $"RightArrow from sidebar did not enter PageSettings (focused={(jumped != null ? jumped.name : "null")})");
+    }
+
+    private void TestKeyboardNavSettingsDropdown()
+    {
+        const string s = "KeyboardNavSettingsDropdown";
+        Canvas.ForceUpdateCanvases();
+
+        // Tab to an O5Dropdown header (e.g. language_dropdown -> parent "Dropdown") on Settings page.
+        bool foundDropdown = StepUntilFocused(rt =>
+            rt.parent != null && rt.parent.name == "Dropdown"
+            && PageFactory.PagesContaner != null && rt.IsChildOf(PageFactory.PagesContaner));
+        Check(s, foundDropdown, "Could not focus any O5Dropdown header on PageSettings");
+        _navDropdownHeader = NavFocused;
+
+        // Press Enter to expand the dropdown.
+        NavCall("ActivateFocused");
+        Canvas.ForceUpdateCanvases();
+
+        var listObj = _navDropdownHeader != null && _navDropdownHeader.parent != null
+            ? _navDropdownHeader.parent.Find("List")?.gameObject : null;
+        Check(s, listObj != null && listObj.activeInHierarchy, "Enter on O5Dropdown header did not expand its List");
+
+        NavCall("UpdateFrame");
+        CaptureShot("02_settings_dropdown_expanded_header");
+    }
+
+    private O5ColorPicker? _navColorPicker;
+
+    private void TestKeyboardNavDropdownRow()
+    {
+        const string s = "KeyboardNavDropdownRow";
+        // Press DownArrow from expanded dropdown header -> should enter a List Row!
+        NavCall("StepDirectional", Vector2.down);
+        var row = NavFocused;
+        Check(s, row != null && row.parent != null && row.parent.name == "List",
+            $"DownArrow from expanded dropdown header did not focus a List Row (focused={row?.name ?? "null"}, parent={row?.parent?.name ?? "null"})");
+
+        NavCall("UpdateFrame");
+        CaptureShot("03_settings_dropdown_row_focused");
+    }
+
+    private void TestKeyboardNavDropdownEscAndSlider()
+    {
+        const string s = "KeyboardNavDropdownEscAndSlider";
+        // Press Esc -> should close the dropdown and return focus to its header (NOT clear focus!).
+        NavCall("HandleEscape");
+        Canvas.ForceUpdateCanvases();
+        GameObject? listObj = null;
+        if (_navDropdownHeader != null && _navDropdownHeader.parent != null)
+        {
+            var listTr = _navDropdownHeader.parent.Find("List");
+            if (listTr != null) listObj = listTr.gameObject;
+        }
+        Check(s, listObj == null || !listObj.activeInHierarchy, "Esc did not collapse open O5Dropdown");
+        Check(s, NavFocused != null && NavFocused == _navDropdownHeader,
+            $"Esc did not restore focus to dropdown header (focused={(NavFocused != null ? NavFocused.name : "null")})");
+
+        _savedSliderSensitivity = MainCore.Conf.SliderSensitivity;
+
+        var tickablesField = typeof(O5Object).GetField("_tickables", BindingFlags.Static | BindingFlags.NonPublic);
+        O5Slider? targetSlider = null;
+        if (tickablesField?.GetValue(null) is IList list)
+        {
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (list[i] is O5Slider sl && !sl.IsDisposed && sl.Id == "slider_sensitivity")
+                {
+                    targetSlider = sl;
+                    break;
+                }
+            }
+        }
+        Check(s, targetSlider != null, "Could not find slider_sensitivity O5Slider");
+        if (targetSlider != null)
+        {
+            bool foundSlider = StepUntilFocused(rt => rt == targetSlider.Rect, 200);
+            Check(s, foundSlider, "Could not Tab to slider_sensitivity O5Slider");
+            NavCall("UpdateFrame");
+            Canvas.ForceUpdateCanvases();
+
+            double before = targetSlider.Value;
+            bool adjusted = NavAdjustSlider(1);
+            Check(s, adjusted && Math.Abs(targetSlider.Value - before) > 0.001,
+                $"RightArrow slider adjust failed (adjusted={adjusted}, before={before}, after={targetSlider.Value})");
+            targetSlider.Set(_savedSliderSensitivity, true);
+            NavCall("UpdateFrame");
+            CaptureShot("04_settings_slider_scrolled");
+        }
+    }
+
+    private void TestKeyboardNavToggle()
+    {
+        const string s = "KeyboardNavToggle";
+        _savedShowTooltip = MainCore.Conf.Tooltip;
+
+        var pageSettingsType = OverlayerAsm.GetType("Overlayer.UI.Factory.Page.PageSettings");
+        var tooltipToggle = pageSettingsType?.GetField("tooltipToggle", BindingFlags.Static | BindingFlags.NonPublic)?.GetValue(null) as O5Toggle;
+        Check(s, tooltipToggle != null, "Could not find PageSettings.tooltipToggle O5Toggle");
+        if (tooltipToggle != null)
+        {
+            bool foundToggle = StepUntilFocused(rt => rt == tooltipToggle.Rect, 200);
+            Check(s, foundToggle, "Could not Tab to show_tooltip O5Toggle");
+            bool before = tooltipToggle.Value;
+            NavCall("ActivateFocused");
+            Check(s, tooltipToggle.Value != before, "Enter on O5Toggle did not flip its value");
+            NavCall("ActivateFocused");
+            Check(s, tooltipToggle.Value == before, "Second Enter on O5Toggle did not restore its value");
+            NavCall("UpdateFrame");
+            CaptureShot("05_settings_toggle_focused");
+        }
+    }
+
+    private void TestKeyboardNavInput()
+    {
+        const string s = "KeyboardNavInput";
+        var tickablesField = typeof(O5Object).GetField("_tickables", BindingFlags.Static | BindingFlags.NonPublic);
+        O5InputField? targetInput = null;
+        if (tickablesField?.GetValue(null) is IList list)
+        {
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (list[i] is O5InputField inp && !inp.IsDisposed && inp.Id == "search_find")
+                {
+                    targetInput = inp;
+                    break;
+                }
+            }
+        }
+        Check(s, targetInput != null, "Could not find search_find O5InputField");
+        if (targetInput != null)
+        {
+            bool foundInput = StepUntilFocused(rt => rt == targetInput.Rect, 200);
+            Check(s, foundInput, "Could not Tab to search_find O5InputField");
+            NavCall("ActivateFocused");
+            Check(s, targetInput.InputField.isFocused
+                || EventSystem.current?.currentSelectedGameObject == targetInput.InputField.gameObject,
+                "Enter on O5InputField did not focus TMP_InputField");
+            targetInput.InputField.DeactivateInputField();
+            EventSystem.current?.SetSelectedGameObject(null);
+        }
+    }
+
+    private void TestKeyboardNavColorPickerOpen()
+    {
+        const string s = "KeyboardNavColorPickerOpen";
+        var tickablesField = typeof(O5Object).GetField("_tickables", BindingFlags.Static | BindingFlags.NonPublic);
+        _navColorPicker = null;
+        if (tickablesField?.GetValue(null) is IList list)
+        {
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (list[i] is O5ColorPicker cp && !cp.IsDisposed && cp.Id == "ui_palette_color")
+                {
+                    _navColorPicker = cp;
+                    break;
+                }
+            }
+        }
+        Check(s, _navColorPicker != null, "Could not find ui_palette_color O5ColorPicker on PageSettings");
+        if (_navColorPicker == null) return;
+
+        var toggleArea = _navColorPicker.Rect?.Find("Header/ToggleArea")?.GetComponent<RectTransform>();
+        Check(s, toggleArea != null, "ColorPicker Header/ToggleArea not found");
+        if (toggleArea == null) return;
+        _navColorToggleArea = toggleArea;
+
+        bool foundPicker = StepUntilFocused(rt => rt == toggleArea, 250);
+        Check(s, foundPicker, "Could not Tab to ColorPicker Header/ToggleArea");
+
+        // Press Enter -> opens ColorPicker modal popup!
+        NavCall("ActivateFocused");
+        Canvas.ForceUpdateCanvases();
+        Check(s, _navColorPicker.Expanded, "Enter on ColorPicker ToggleArea did not open ColorPicker modal");
+
+        // Press Tab inside modal -> focus should be trapped inside the modal popup (not on UICore.Panel!).
+        NavCall("StepSequential", 1);
+        var inModal = NavFocused;
+        Check(s, inModal != null && !inModal.IsChildOf(UICore.Panel),
+            $"Focus was not trapped inside open ColorPicker modal (focused={(inModal != null ? inModal.name : "null")})");
+    }
+
+    private void TestKeyboardNavColorPickerShot()
+    {
+        NavCall("UpdateFrame");
+        CaptureShot("06_colorpicker_modal_trapped");
+    }
+
+    private void TestKeyboardNavColorPickerEsc()
+    {
+        const string s = "KeyboardNavColorPickerEsc";
+        if (_navColorPicker == null) return;
+        // Press Esc -> closes ColorPicker modal and restores focus to ToggleArea.
+        NavCall("HandleEscape");
+        Canvas.ForceUpdateCanvases();
+        Check(s, !_navColorPicker.Expanded, "Esc did not close ColorPicker modal");
+        Check(s, NavFocused == _navColorToggleArea,
+            $"Esc did not restore focus to ColorPicker ToggleArea (focused={(NavFocused != null ? NavFocused.name : "null")})");
+
+        // Exercise rapid palette updates (simulates ColorPicker drag) + verify lazy page remap on Docs switch.
+        Color origBase = UIColors.BaseColor;
+        bool origStatic = UIColors.IsStatic;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        for (int i = 0; i < 20; i++)
+        {
+            UIColors.ApplyBaseColor(Color.HSVToRGB((i % 20) / 20f, 0.65f, 0.85f), true);
+        }
+        sw.Stop();
+        LoggerInstance.Msg($"[VERIFY] Palette 20x drag remap elapsed: {sw.Elapsed.TotalMilliseconds:F1}ms ({sw.Elapsed.TotalMilliseconds / 20.0:F2}ms/step)");
+        if (origStatic) UIColors.ApplyStatic(true);
+        else UIColors.ApplyBaseColor(origBase, true);
+    }
+
+    private void TestKeyboardNavOverlayerGo()
+    {
+        MenuFactory.GoTo((int)OriginalMenuState.Overlayer);
+        Canvas.ForceUpdateCanvases();
+        NavCall("ClearFocus");
+    }
+
+    private void TestKeyboardNavOverlayerTile()
+    {
+        const string s = "KeyboardNavOverlayerTile";
+        Canvas.ForceUpdateCanvases();
+
+        // Tab to an item inside PageOverlayer (canvas tile or add tile).
+        bool foundPageItem = StepUntilFocused(rt =>
+            PageFactory.PagesContaner != null && rt.IsChildOf(PageFactory.PagesContaner), 100);
+        Check(s, foundPageItem, "Could not focus any item on PageOverlayer");
+        NavCall("UpdateFrame");
+        CaptureShot("07_overlayer_tile_focused");
+    }
+
+    private void TestKeyboardNavEscClear()
+    {
+        const string s = "KeyboardNavEscClear";
+        // Press Esc -> clears focus and hides KeyboardFocusFrame!
+        NavCall("HandleEscape");
+        Check(s, NavFocused == null, "Esc did not clear focus");
+        var frame = GetFocusFrameRect();
+        Check(s, frame == null || !frame.gameObject.activeSelf, "KeyboardFocusFrame still active after Esc");
+        CaptureShot("08_after_esc_cleared");
+    }
+
+    // ---- First-run & Intro input blocking ----
+    private void TestSetupIntroBlocksUntilFinish()
+    {
+        const string s = "SetupIntroBlocksUntilFinish";
+        var introType = OverlayerAsm.GetType("Overlayer.Setup.SetupIntro");
+        Check(s, introType != null, "Overlayer.Setup.SetupIntro type not found");
+        if (introType == null) return;
+
+        bool GetIntroBool(string prop) =>
+            (bool)(introType.GetProperty(prop, BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(null) ?? false);
+
+        bool origSetupPending = MainCore.Conf.SetupPending.Value;
+        try
+        {
+            // Phase 1: fresh-install pending (before intro starts) must block opening the menu/window and HUD editor.
+            UICore.Close(noAnimate: true);
+            Check(s, !UICore.IsOpen, "Precondition failed: UICore still open before first-run block test");
+
+            MainCore.Conf.SetupPending.Value = true;
+            Check(s, GetIntroBool("IsPendingFirstRun"), "IsPendingFirstRun should be true when SetupPending is true");
+            Check(s, GetIntroBool("IsBlocking"), "IsBlocking should be true before first-run intro starts");
+
+            UICore.Open(noAnimate: true);
+            Check(s, !UICore.IsOpen, "UICore.Open was not blocked while first-run intro was pending");
+            UICore.Toggle(noAnimate: true);
+            Check(s, !UICore.IsOpen, "UICore.Toggle was not blocked while first-run intro was pending");
+            InvokeStatic(HudEditorType, "Open");
+            Check(s, !GetStaticBool(HudEditorType, "IsOpen"), "HudEditor.Open was not blocked while first-run intro was pending");
+
+            // Phase 2: intro playback itself opens the window, spawns the full-screen blocker, and blocks Close/Toggle/Menu/HudEditor.
+            introType.GetMethod("Play", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.Invoke(null, null);
+            Check(s, GetIntroBool("IsPlaying"), "SetupIntro.IsPlaying should be true after Play()");
+            Check(s, GetIntroBool("IsBlocking"), "SetupIntro.IsBlocking should be true during playback");
+            Check(s, UICore.IsOpen, "SetupIntro.Play() failed to open UICore window");
+            Check(s, UICore.CanvasObj.transform.Find("OverlayerIntroInputBlocker") != null,
+                "OverlayerIntroInputBlocker not found on UICore.CanvasObj during intro");
+
+            UICore.Close(noAnimate: true);
+            Check(s, UICore.IsOpen, "UICore.Close was not blocked during SetupIntro playback");
+            UICore.Toggle(noAnimate: true);
+            Check(s, UICore.IsOpen, "UICore.Toggle was not blocked during SetupIntro playback");
+            UICore.OpenMenu();
+            Check(s, !UICore.IsMenuOpen, "UICore.OpenMenu was not blocked during SetupIntro playback");
+            InvokeStatic(HudEditorType, "Open");
+            Check(s, !GetStaticBool(HudEditorType, "IsOpen"), "HudEditor.Open was not blocked during SetupIntro playback");
+
+            // Phase 3: finishing/aborting intro tears down blocker and restores normal control.
+            introType.GetMethod("Finish", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.Invoke(null, null);
+            Check(s, !GetIntroBool("IsPlaying"), "SetupIntro.IsPlaying still true after Finish()");
+            Check(s, UICore.CanvasObj.transform.Find("OverlayerIntroInputBlocker") == null,
+                "OverlayerIntroInputBlocker still present after Finish()");
+
+            // Phase 4: ResetAllSettings immediately enters first-run state and launches SetupIntro.
+            var savedConf = MainCore.Conf.Serialize();
+            var pageSettingsType = OverlayerAsm.GetType("Overlayer.UI.Factory.Page.PageSettings");
+            pageSettingsType?.GetMethod("ResetAllSettings", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.Invoke(null, null);
+            Check(s, MainCore.Conf.SetupPending.Value, "ResetAllSettings did not set SetupPending=true");
+            Check(s, GetIntroBool("IsPlaying"), "ResetAllSettings did not immediately start SetupIntro");
+            introType.GetMethod("Abort", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.Invoke(null, null);
+            MainCore.Conf.Deserialize(savedConf);
+            MainCore.Conf.SetupPending.Value = origSetupPending;
+            MainCore.ConfMgr.Save();
+
+            // Phase 5: Enable3DFeatures toggle immediately updates PageOverlayer objectActionTile and OvCanvasSettingPage add3DButton.
+            var pageOverlayerType = OverlayerAsm.GetType("Overlayer.UI.Factory.Page.PageOverlayer");
+            var threeDToggle = pageSettingsType?.GetField("threeDToggle", BindingFlags.Static | BindingFlags.NonPublic)?.GetValue(null) as O5Toggle;
+            var objActionField = pageOverlayerType?.GetField("objectActionTile", BindingFlags.Static | BindingFlags.NonPublic);
+            Check(s, threeDToggle != null && objActionField != null, "threeDToggle or objectActionTile field not found");
+            if (threeDToggle != null && objActionField != null)
+            {
+                bool orig3D = threeDToggle.Value;
+                threeDToggle.Set(true, true);
+                Check(s, objActionField.GetValue(null) is GameObject gOn && gOn != null,
+                    "Enable3DFeatures=true did not immediately create objectActionTile on PageOverlayer");
+                threeDToggle.Set(false, true);
+                Check(s, objActionField.GetValue(null) == null,
+                    "Enable3DFeatures=false did not immediately remove objectActionTile on PageOverlayer");
+                threeDToggle.Set(orig3D, true);
+            }
+
+            // Phase 6: EmptyObject opened in inspector can be deleted via btn_hier_del HoldToConfirm.
+            var emptyObj = OverlayCore.CreateEmptyObject();
+            Check(s, emptyObj != null, "OverlayCore.CreateEmptyObject returned null");
+            if (emptyObj != null)
+            {
+                var settingPage = pageOverlayerType?.GetField("settingPage", BindingFlags.Static | BindingFlags.NonPublic)?.GetValue(null);
+                if (settingPage != null)
+                {
+                    var spType = settingPage.GetType();
+                    spType.GetMethod("OpenObject", new[] { typeof(OvObject), typeof(bool) })?.Invoke(settingPage, new object[] { emptyObj, true });
+                    Canvas.ForceUpdateCanvases();
+                    O5Button? delBtn = null;
+                    if (spType.GetField("permanentUiObjects", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(settingPage) is IEnumerable permObjs)
+                    {
+                        foreach (var o in permObjs)
+                        {
+                            if (o is O5Button b && b.Id == "btn_hier_del")
+                            {
+                                delBtn = b;
+                                break;
+                            }
+                        }
+                    }
+                    Check(s, delBtn != null, "btn_hier_del not found in OvCanvasSettingPage");
+                    if (delBtn != null)
+                    {
+                        var holdType = OverlayerAsm.GetType("Overlayer.UI.Utility.HoldToConfirm");
+                        var setHold = holdType?.GetMethod("SetKeyboardHold", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                        setHold?.Invoke(null, new object[] { delBtn.Rect.gameObject, true, true });
+                        Check(s, !OverlayCore.Objects.Contains(emptyObj), "EmptyObject was not removed from OverlayCore.Objects after inspector delete");
+                    }
+                }
+            }
+        }
+        finally
+        {
+            introType.GetMethod("Abort", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.Invoke(null, null);
+            MainCore.Conf.SetupPending.Value = origSetupPending;
         }
     }
 
