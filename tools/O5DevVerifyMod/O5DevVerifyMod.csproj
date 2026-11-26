@@ -2,7 +2,7 @@
   <PropertyGroup>
     <Configurations>Release_Mono;Release_IL2CPP</Configurations>
     <TargetFramework Condition="'$(Configuration)' == 'Release_IL2CPP'">net6.0</TargetFramework>
-    <TargetFramework Condition="'$(Configuration)' != 'Release_IL2CPP'">netstandard2.1</TargetFramework>
+    <TargetFramework Condition="'$(Configuration)' != 'Release_IL2CPP'">netstandard2.0</TargetFramework>
     <PlatformTarget>AnyCPU</PlatformTarget>
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>enable</Nullable>
@@ -23,16 +23,15 @@
   <ItemGroup Condition="'$(Configuration)' != 'Release_IL2CPP'">
     <Reference Include="0Harmony"><HintPath>$(MonoGame)/MelonLoader/net35/0Harmony.dll</HintPath></Reference>
     <Reference Include="MelonLoader"><HintPath>$(MonoGame)/MelonLoader/net35/MelonLoader.dll</HintPath></Reference>
-    <Reference Include="UnityEngine"><HintPath>$(MonoGame)/O5Dev_Data/Managed/UnityEngine.dll</HintPath></Reference>
-    <Reference Include="UnityEngine.CoreModule"><HintPath>$(MonoGame)/O5Dev_Data/Managed/UnityEngine.CoreModule.dll</HintPath></Reference>
-    <Reference Include="UnityEngine.UI"><HintPath>$(MonoGame)/O5Dev_Data/Managed/UnityEngine.UI.dll</HintPath></Reference>
-    <Reference Include="UnityEngine.UIModule"><HintPath>$(MonoGame)/O5Dev_Data/Managed/UnityEngine.UIModule.dll</HintPath></Reference>
-    <Reference Include="UnityEngine.TextRenderingModule"><HintPath>$(MonoGame)/O5Dev_Data/Managed/UnityEngine.TextRenderingModule.dll</HintPath></Reference>
-    <Reference Include="UnityEngine.TextCoreFontEngineModule"><HintPath>$(MonoGame)/O5Dev_Data/Managed/UnityEngine.TextCoreFontEngineModule.dll</HintPath></Reference>
-    <Reference Include="UnityEngine.InputLegacyModule"><HintPath>$(MonoGame)/O5Dev_Data/Managed/UnityEngine.InputLegacyModule.dll</HintPath></Reference>
-    <Reference Include="UnityEngine.AudioModule"><HintPath>$(MonoGame)/O5Dev_Data/Managed/UnityEngine.AudioModule.dll</HintPath></Reference>
-    <Reference Include="UnityEngine.ScreenCaptureModule"><HintPath>$(MonoGame)/O5Dev_Data/Managed/UnityEngine.ScreenCaptureModule.dll</HintPath></Reference>
-    <Reference Include="Unity.TextMeshPro"><HintPath>$(MonoGame)/O5Dev_Data/Managed/Unity.TextMeshPro.dll</HintPath></Reference>
+    <Reference Include="UnityEngine"><HintPath>$(MonoGame)/CompatManaged/UnityEngine.dll</HintPath></Reference>
+    <Reference Include="UnityEngine.CoreModule"><HintPath>$(MonoGame)/CompatManaged/UnityEngine.CoreModule.dll</HintPath></Reference>
+    <Reference Include="UnityEngine.UI"><HintPath>$(MonoGame)/CompatManaged/UnityEngine.UI.dll</HintPath></Reference>
+    <Reference Include="UnityEngine.UIModule"><HintPath>$(MonoGame)/CompatManaged/UnityEngine.UIModule.dll</HintPath></Reference>
+    <Reference Include="UnityEngine.TextRenderingModule"><HintPath>$(MonoGame)/CompatManaged/UnityEngine.TextRenderingModule.dll</HintPath></Reference>
+    <Reference Include="UnityEngine.InputLegacyModule"><HintPath>$(MonoGame)/CompatManaged/UnityEngine.InputLegacyModule.dll</HintPath></Reference>
+    <Reference Include="UnityEngine.AudioModule"><HintPath>$(MonoGame)/CompatManaged/UnityEngine.AudioModule.dll</HintPath></Reference>
+    <Reference Include="UnityEngine.ScreenCaptureModule"><HintPath>$(MonoGame)/CompatManaged/UnityEngine.ScreenCaptureModule.dll</HintPath></Reference>
+    <Reference Include="Unity.TextMeshPro"><HintPath>$(MonoGame)/CompatManaged/Unity.TextMeshPro.dll</HintPath></Reference>
     <Reference Include="Newtonsoft.Json"><HintPath>$(MonoGame)/UserLibs/Newtonsoft.Json.dll</HintPath></Reference>
     <Reference Include="O5Kit.1.0"><HintPath>$(MonoGame)/UserLibs/O5Kit.1.0.dll</HintPath></Reference>
     <Reference Include="Overlayer"><HintPath>$(MonoGame)/Mods/Overlayer.dll</HintPath></Reference>

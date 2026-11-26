@@ -454,7 +454,7 @@ public sealed class VerifyRunner : MelonMod
         if (fonts.Regular != null)
         {
             string regName = fonts.Regular.name ?? "";
-            Check(s, !regName.Contains("LiberationSans", StringComparison.OrdinalIgnoreCase),
+            Check(s, regName.IndexOf("LiberationSans", StringComparison.OrdinalIgnoreCase) < 0,
                 $"Fonts.Regular fell back to game font '{regName}' instead of SUIT");
             Check(s, fonts.Regular.HasCharacter('A', true, true), "Fonts.Regular missing 'A'");
             Check(s, fonts.Regular.HasCharacter('한', true, true), "Fonts.Regular missing Korean '한'");

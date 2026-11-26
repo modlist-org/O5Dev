@@ -49,6 +49,26 @@ def interop_dir() -> Path:
     return game_dir("il2cpp") / "MelonLoader" / "Il2CppAssemblies"
 
 
+def compat_managed_dir() -> Path:
+    return game_dir("mono") / "CompatManaged"
+
+
+def ensure_mono_compat_managed() -> Path:
+    src = game_dir("mono") / GAME_DATA / "Managed"
+    dst = compat_managed_dir()
+    src_core = src / "UnityEngine.CoreModule.dll"
+    dst_core = dst / "UnityEngine.CoreModule.dll"
+    require_file(src_core, "Run ./o5dev game mono first")
+    if dst_core.is_file() and dst_core.stat().st_mtime >= src_core.stat().st_mtime:
+        return dst
+    genrefs = OVERLAYER / "tool" / "GenRefs" / "GenRefs.csproj"
+    require_file(genrefs, "Overlayer must be a sibling directory")
+    run_command(["dotnet", "build", str(genrefs), "-c", "Release", "--nologo", "-v", "q"])
+    run_command(["dotnet", "run", "--project", str(genrefs), "--no-build", "-c", "Release", "--",
+                 "retarget-dir", str(src), str(dst)])
+    return dst
+
+
 def selected_backends(value: str) -> tuple[str, ...]:
     return ("mono", "il2cpp") if value == "all" else (value,)
 
@@ -221,12 +241,15 @@ def install_loader(backends: tuple[str, ...], version: str) -> None:
 def mod_properties(backend: str) -> list[str]:
     # Both projects currently read IL2CPP loader references from GamePath.
     game = game_dir(backend)
-    return [
+    props = [
         f"-p:GamePath={game}",
         f"-p:GameData={GAME_DATA}",
         f"-p:Il2CppPath={game_dir('il2cpp')}",
         f"-p:Il2CppData={interop_dir()}",
     ]
+    if backend == "mono":
+        props.append(f"-p:ManagedRefPath={compat_managed_dir()}")
+    return props
 
 
 NUGET_MONO_TFMS = ("net461", "net462", "netstandard2.0", "net45")
@@ -308,6 +331,7 @@ def build_mod(backend: str, debug: bool) -> None:
                      "Run ./o5dev game mono first")
         require_file(game_dir(backend) / "MelonLoader" / "net35" / "MelonLoader.dll",
                      "Run ./o5dev loader mono first")
+        ensure_mono_compat_managed()
         config = "Debug_ML" if debug else "Release_ML"
     else:
         require_file(interop_dir() / "Il2Cppmscorlib.dll",
@@ -320,6 +344,46 @@ def build_mod(backend: str, debug: bool) -> None:
     if backend == "mono":
         stage_mono_userlibs(game_dir(backend))
     print(f"Deployed Overlayer -> {game_dir(backend) / 'Mods' / 'Overlayer.dll'}")
+
+
+def find_game_managed(target: Path) -> Path:
+    if (target / "UnityEngine.CoreModule.dll").is_file():
+        return target
+    if (target / "Managed" / "UnityEngine.CoreModule.dll").is_file():
+        return target / "Managed"
+    for child in sorted(target.iterdir()) if target.is_dir() else ():
+        managed = child / "Managed"
+        if child.is_dir() and child.name.endswith("_Data") and (managed / "UnityEngine.CoreModule.dll").is_file():
+            return managed
+    raise O5DevError(f"Could not find *_Data/Managed/UnityEngine.CoreModule.dll under: {target}")
+
+
+def check_compat(target: Path) -> None:
+    managed = find_game_managed(target)
+    game_root = managed.parent.parent
+    build_root = OVERLAYER / ".build" / "Release_ML" / "Overlayer"
+    o5kit_dll = build_root / "UserLibs" / "O5Kit.1.0.dll"
+    overlayer_dll = build_root / "Mods" / "Overlayer.dll"
+    require_file(o5kit_dll, "Run ./o5dev mod mono first")
+    require_file(overlayer_dll, "Run ./o5dev mod mono first")
+
+    genrefs = OVERLAYER / "tool" / "GenRefs" / "GenRefs.csproj"
+    require_file(genrefs, "Overlayer must be a sibling directory")
+    run_command(["dotnet", "build", str(genrefs), "-c", "Release", "--nologo", "-v", "q"])
+
+    search_dirs = [managed]
+    ml_net35 = game_root / "MelonLoader" / "net35"
+    if ml_net35.is_dir():
+        search_dirs.append(ml_net35)
+    elif (game_dir("mono") / "MelonLoader" / "net35").is_dir():
+        search_dirs.append(game_dir("mono") / "MelonLoader" / "net35")
+    search_dirs.append(build_root / "UserLibs")
+
+    for dll in (o5kit_dll, overlayer_dll):
+        run_command([
+            "dotnet", "run", "--project", str(genrefs), "--no-build", "-c", "Release", "--",
+            "check", str(dll), *(str(d) for d in search_dirs),
+        ])
 
 
 def pack_refs() -> None:
@@ -417,8 +481,10 @@ def analyze_verify_log(log_text: str, returncode: int, backend: str) -> list[str
 def build_verify_mod(backend: str) -> Path:
     proj = ROOT / "tools" / "O5DevVerifyMod" / "O5DevVerifyMod.csproj"
     require_file(proj, "Missing tools/O5DevVerifyMod/O5DevVerifyMod.csproj")
+    if backend == "mono":
+        ensure_mono_compat_managed()
     config = "Release_IL2CPP" if backend == "il2cpp" else "Release_Mono"
-    tfm = "net6.0" if backend == "il2cpp" else "netstandard2.1"
+    tfm = "net6.0" if backend == "il2cpp" else "netstandard2.0"
     run_command([
         "dotnet", "build", str(proj),
         "-c", config,
@@ -546,6 +612,9 @@ def make_parser() -> argparse.ArgumentParser:
     dist.add_argument("backend", choices=("mono", "il2cpp", "all"), nargs="?", default="all")
     dist.add_argument("--out", help="Output directory for zips (default: Overlayer/dist)")
 
+    compat = commands.add_parser("compat", help="Check Mono Overlayer + O5Kit binary compatibility against another Unity game")
+    compat.add_argument("target", help="Game root directory or *_Data/Managed directory")
+
     verify = commands.add_parser("verify", help="Run in-engine Mono/IL2CPP integration verification suite")
     verify.add_argument("backend", choices=("mono", "il2cpp", "all"), nargs="?", default="all")
     verify_mode = verify.add_mutually_exclusive_group()
@@ -590,6 +659,8 @@ def main(argv: list[str] | None = None) -> int:
             pack_refs()
         elif args.command == "dist":
             pack_dist(args.backend, args.out)
+        elif args.command == "compat":
+            check_compat(Path(args.target))
         elif args.command == "verify":
             all_problems: list[str] = []
             for backend in selected_backends(args.backend):

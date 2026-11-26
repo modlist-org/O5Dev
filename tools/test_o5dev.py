@@ -22,6 +22,20 @@ class O5DevTests(unittest.TestCase):
         self.assertIn(f"-p:GamePath={o5dev.game_dir('il2cpp')}", props)
         self.assertIn(f"-p:Il2CppData={o5dev.interop_dir()}", props)
 
+    def test_mono_mod_properties_uses_compat_managed(self):
+        props = o5dev.mod_properties("mono")
+        self.assertIn(f"-p:ManagedRefPath={o5dev.compat_managed_dir()}", props)
+
+    def test_find_game_managed_supports_root_data_and_managed(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            managed = root / "Sample_Data" / "Managed"
+            managed.mkdir(parents=True)
+            (managed / "UnityEngine.CoreModule.dll").write_bytes(b"dll")
+            self.assertEqual(o5dev.find_game_managed(root), managed)
+            self.assertEqual(o5dev.find_game_managed(root / "Sample_Data"), managed)
+            self.assertEqual(o5dev.find_game_managed(managed), managed)
+
     def test_run_options_follow_backend(self):
         args = o5dev.make_parser().parse_args(["run", "mono", "--no-loader", "--headless"])
         self.assertTrue(args.no_loader)

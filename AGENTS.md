@@ -9,6 +9,7 @@
 - Build/deploy Overlayer: `./o5dev mod mono` or `./o5dev mod il2cpp`
 - Refresh Overlayer CI reference assemblies (Mono + IL2CPP): `./o5dev refs`
 - Package local Overlayer release zips (Mono + IL2CPP, no publish): `./o5dev dist`
+- Check Mono Overlayer + O5Kit binary compatibility against an older Unity game: `./o5dev compat <game-dir>`
 - Run host: `./o5dev run mono` / `./o5dev run il2cpp`
 - Run full in-engine verification suite (Mono + IL2CPP): `./o5dev verify [mono|il2cpp|all]` (`--gui`/`--headless`)
 - Verify CLI helpers: `python3 -m unittest discover -s tools -p 'test_*.py'`
