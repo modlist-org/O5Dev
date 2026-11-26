@@ -1,0 +1,16 @@
+<linker>
+  <assembly fullname="UnityEngine.CoreModule" preserve="all" ignoreIfMissing="1" />
+  <assembly fullname="UnityEngine.UI" preserve="all" ignoreIfMissing="1" />
+  <assembly fullname="UnityEngine.UIModule" preserve="all" ignoreIfMissing="1" />
+  <assembly fullname="UnityEngine.IMGUIModule" preserve="all" ignoreIfMissing="1" />
+  <assembly fullname="UnityEngine.InputLegacyModule" preserve="all" ignoreIfMissing="1" />
+  <assembly fullname="UnityEngine.InputModule" preserve="all" ignoreIfMissing="1" />
+  <assembly fullname="UnityEngine.ImageConversionModule" preserve="all" ignoreIfMissing="1" />
+  <assembly fullname="UnityEngine.TextRenderingModule" preserve="all" ignoreIfMissing="1" />
+  <assembly fullname="UnityEngine.TextCoreFontEngineModule" preserve="all" ignoreIfMissing="1" />
+  <assembly fullname="UnityEngine.TextCoreTextEngineModule" preserve="all" ignoreIfMissing="1" />
+  <assembly fullname="UnityEngine.AudioModule" preserve="all" ignoreIfMissing="1" />
+  <assembly fullname="UnityEngine.ScreenCaptureModule" preserve="all" ignoreIfMissing="1" />
+  <assembly fullname="UnityEngine.JSONSerializeModule" preserve="all" ignoreIfMissing="1" />
+  <assembly fullname="Unity.TextMeshPro" preserve="all" ignoreIfMissing="1" />
+</linker>

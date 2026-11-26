@@ -1,0 +1,17 @@
+[Ll]ibrary/
+[Tt]emp/
+[Oo]bj/
+[Bb]in/
+[Ll]ogs/
+UserSettings/
+Builds/
+.dotnet/
+.vs/
+.vscode/
+*.csproj
+*.sln
+*.user
+tools/__pycache__/
+crashlytics/
+Assets/Resources/PerformanceTestRunSettings.json
+Assets/Resources/PerformanceTestRunSettings.json.meta
