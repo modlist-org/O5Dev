@@ -376,9 +376,13 @@ def check_compat(target: Path) -> None:
     game_root = managed.parent.parent
     config = "Release_ML_IL2CPP" if is_il2cpp else "Release_ML"
     build_root = OVERLAYER / ".build" / config / "Overlayer"
-    o5kit_dll = build_root / "UserLibs" / "O5Kit.1.0.dll"
     overlayer_dll = build_root / "Mods" / "Overlayer.dll"
     hint_backend = "il2cpp" if is_il2cpp else "mono"
+    # O5Kit's file name follows its version (O5Kit.{major}.{minor}.dll).
+    o5kit_dlls = sorted((build_root / "UserLibs").glob("O5Kit.*.dll"))
+    if len(o5kit_dlls) != 1:
+        raise O5DevError(f"Expected one UserLibs/O5Kit.*.dll in {build_root}, found {len(o5kit_dlls)}. Run ./o5dev mod {hint_backend} first")
+    o5kit_dll = o5kit_dlls[0]
     require_file(o5kit_dll, f"Run ./o5dev mod {hint_backend} first")
     require_file(overlayer_dll, f"Run ./o5dev mod {hint_backend} first")
 

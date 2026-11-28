@@ -12,6 +12,10 @@
     <DefineConstants Condition="'$(Configuration)' == 'Release_IL2CPP'">$(DefineConstants);IL2CPP</DefineConstants>
     <MonoGame Condition="'$(MonoGame)' == ''">$(MSBuildProjectDirectory)/../../Builds/Mono</MonoGame>
     <Il2CppGame Condition="'$(Il2CppGame)' == ''">$(MSBuildProjectDirectory)/../../Builds/IL2CPP</Il2CppGame>
+    <!-- O5Kit's file name follows its major.minor version; read it from the sibling O5Kit project. -->
+    <_O5KitProj>$(MSBuildProjectDirectory)/../../../O5Kit/src/O5Kit/O5Kit.csproj</_O5KitProj>
+    <O5KitAssemblyName Condition="'$(O5KitAssemblyName)' == '' and Exists('$(_O5KitProj)')">O5Kit.$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(_O5KitProj)')), '(?&lt;=&lt;Version&gt;)\d+\.\d+').Value)</O5KitAssemblyName>
+    <O5KitAssemblyName Condition="'$(O5KitAssemblyName)' == ''">O5Kit.1.0</O5KitAssemblyName>
   </PropertyGroup>
 
   <ItemDefinitionGroup>
@@ -33,7 +37,7 @@
     <Reference Include="UnityEngine.ScreenCaptureModule"><HintPath>$(MonoGame)/CompatManaged/UnityEngine.ScreenCaptureModule.dll</HintPath></Reference>
     <Reference Include="Unity.TextMeshPro"><HintPath>$(MonoGame)/CompatManaged/Unity.TextMeshPro.dll</HintPath></Reference>
     <Reference Include="Newtonsoft.Json"><HintPath>$(MonoGame)/UserLibs/Newtonsoft.Json.dll</HintPath></Reference>
-    <Reference Include="O5Kit.1.0"><HintPath>$(MonoGame)/UserLibs/O5Kit.1.0.dll</HintPath></Reference>
+    <Reference Include="$(O5KitAssemblyName)"><HintPath>$(MonoGame)/UserLibs/$(O5KitAssemblyName).dll</HintPath></Reference>
     <Reference Include="Overlayer"><HintPath>$(MonoGame)/Mods/Overlayer.dll</HintPath></Reference>
   </ItemGroup>
 
@@ -54,7 +58,7 @@
     <Reference Include="UnityEngine.ScreenCaptureModule"><HintPath>$(Il2CppGame)/MelonLoader/Il2CppAssemblies/UnityEngine.ScreenCaptureModule.dll</HintPath></Reference>
     <Reference Include="Unity.TextMeshPro"><HintPath>$(Il2CppGame)/MelonLoader/Il2CppAssemblies/Unity.TextMeshPro.dll</HintPath></Reference>
     <Reference Include="Newtonsoft.Json"><HintPath>$(Il2CppGame)/UserLibs/Newtonsoft.Json.dll</HintPath></Reference>
-    <Reference Include="O5Kit.1.0"><HintPath>$(Il2CppGame)/UserLibs/O5Kit.1.0.dll</HintPath></Reference>
+    <Reference Include="$(O5KitAssemblyName)"><HintPath>$(Il2CppGame)/UserLibs/$(O5KitAssemblyName).dll</HintPath></Reference>
     <Reference Include="Overlayer"><HintPath>$(Il2CppGame)/Mods/Overlayer.dll</HintPath></Reference>
   </ItemGroup>
 </Project>

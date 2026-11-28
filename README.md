@@ -76,7 +76,7 @@ All sibling repositories wire their `Directory.Build.example.props` / `Directory
 |---------|--------|------------------|
 | [Overlayer](https://github.com/modlist-org/Overlayer) | `Release_ML` / `Release_ML_IL2CPP` | `../O5Dev/Builds/Mono` & `../O5Dev/Builds/IL2CPP` |
 | [O5Kit](https://github.com/modlist-org/O5Kit) | `Release_Mono` / `Release_IL2CPP` / `O5Kit.Tests` | `../O5Dev/Builds/Mono` & `../O5Dev/Builds/IL2CPP` |
-| Overlayer.Module.KeyViewer | `Release` | `../O5Dev/Builds/Mono` + Overlayer-built `O5Kit.1.0.dll` |
+| Overlayer.Module.KeyViewer | `Release` | `../O5Dev/Builds/Mono` + Overlayer-built `O5Kit.{major}.{minor}.dll` |
 | [Overlayer.Module.ADOFAI](https://github.com/modlist-org/Overlayer.Module.ADOFAI) | `Release` | `UnityPath` -> `../../O5Dev/Builds/Mono/O5Dev_Data/Managed` |
 | O5KitTest | `Release_Mono` / `Release_IL2CPP` | `../O5Dev/Builds/Mono` & `../O5Dev/Builds/IL2CPP` |
 
